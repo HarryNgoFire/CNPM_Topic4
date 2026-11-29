@@ -2474,6 +2474,7 @@
             if (statusEl && status) statusEl.innerHTML = badge(status);
 
             const isCompleted = phase === "COMPLETE";
+            let actionsTarget = null;
 
             if (isCompleted) {
               // 1. Dừng mọi mô phỏng xe chạy còn sót lại & ẩn thanh công cụ mô phỏng
@@ -2580,7 +2581,7 @@
 
               // 6. Nút hành động hoàn tất
               const actionsKey = `COMPLETE|1`;
-              const actionsTarget = actionsEl && actionsEl.dataset.actionsKey !== actionsKey ? actionsEl : null;
+              actionsTarget = actionsEl && actionsEl.dataset.actionsKey !== actionsKey ? actionsEl : null;
               if (actionsTarget) {
                 actionsTarget.dataset.actionsKey = actionsKey;
                 actionsEl.innerHTML = `
@@ -2629,7 +2630,7 @@
 
               // Chỉ dựng lại nút thao tác khi chặng hoặc trạng thái "đã đến" thay đổi
               const actionsKey = `${phase}|${arrival.eligible ? 1 : 0}`;
-              const actionsTarget = actionsEl && actionsEl.dataset.actionsKey !== actionsKey ? actionsEl : null;
+              actionsTarget = actionsEl && actionsEl.dataset.actionsKey !== actionsKey ? actionsEl : null;
               if (actionsTarget) actionsTarget.dataset.actionsKey = actionsKey;
 
               if (phase === "TO_PICKUP") {
