@@ -1,0 +1,29 @@
+@startuml UC00b_PhanCapTacNhan
+!include _style.iuml
+title Phân cấp tác nhân — MoveFlow (bổ trợ cho Use Case tổng quát)
+actor "Khách\n(chưa đăng nhập)" as Guest
+actor "Người dùng hệ thống" as Auth
+actor "SENDER\n(Người gửi)" as Sender
+actor "DRIVER\n(Tài xế)" as Driver
+actor "DISPATCHER\n(Điều phối viên)" as Disp
+actor "ADMIN\n(Quản trị viên)" as Admin
+actor "Người vận hành /\nhệ thống giám sát" as Ops
+Sender -up-|> Auth
+Driver -up-|> Auth
+Disp -up-|> Auth
+Admin -up-|> Auth
+note right of Auth
+  Dùng chung: UC-04 Đăng nhập, UC-05 Đăng xuất,
+  UC-06 Hồ sơ, UC-07 Đổi mật khẩu, UC-15 Tra cứu công khai.
+  Vai trò được đọc lại từ DB ở mỗi request (SecurityGuard);
+  vai trò SYSTEM không đăng nhập tương tác.
+end note
+note bottom of Guest
+  UC-01, UC-02, UC-03, UC-15
+  (không cần đăng nhập)
+end note
+note bottom of Ops
+  UC-36 — gọi GET /api/v1/health,
+  endpoint công khai
+end note
+@enduml

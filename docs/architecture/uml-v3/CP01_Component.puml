@@ -1,0 +1,66 @@
+@startuml CP01_Component
+!include _style.iuml
+skinparam componentStyle uml2
+skinparam nodesep 35
+skinparam ranksep 55
+title Component Diagram — MoveFlow (module NestJS theo app.module.ts và *.module.ts)
+
+package "Frontend (apps/web)" {
+  [Web SPA] as SPA
+  [MapLibre map engine] as MAP
+}
+
+package "Backend API (apps/api, NestJS)" {
+  [AppModule\nAPP_GUARD: ThrottlerGuard, SecurityGuard\nHealthController] as APP
+  [AuthModule] as AUTH
+  [UsersModule] as USERS
+  [PricingModule\nPricingService, RoutingService] as PRICING
+  [ShipmentsModule\nShipmentsController, TrackingController] as SHIP
+  [DispatchModule\nDispatchController, DriversController] as DISP
+  [WebhooksModule] as WH
+  [GeocodingModule] as GEO
+  [DatabaseModule\nPrismaService] as DBM
+  [ScheduleModule\n(@Interval)] as SCHED
+}
+
+database "PostgreSQL + PostGIS" as PG
+cloud "OSRM\n(router.project-osrm.org\nhoặc osrm tự host)" as OSRM
+cloud "Nominatim\n(nominatim.openstreetmap.org\nhoặc tự host)" as NOM
+cloud "SMTP\n(nodemailer)" as SMTP
+cloud "Tile server / OSM tiles" as TILE
+node "Webhook receiver" as REC
+
+SPA --> APP : REST /api/v1
+SPA --> MAP
+MAP --> TILE : /maps/* (nginx) hoặc OSM tiles
+
+APP --> AUTH
+APP --> USERS
+APP --> PRICING
+APP --> SHIP
+APP --> DISP
+APP --> WH
+APP --> GEO
+APP --> DBM
+APP --> SCHED
+
+USERS --> AUTH : imports
+SHIP --> PRICING : imports
+SHIP --> WH : imports
+SHIP --> DISP : imports
+DISP --> WH : imports
+SCHED ..> DISP : tick() mỗi 10 giây
+SCHED ..> WH : tick() mỗi 1 giây
+
+AUTH --> DBM
+PRICING --> DBM
+SHIP --> DBM
+DISP --> DBM
+WH --> DBM
+DBM --> PG
+
+PRICING --> OSRM : HTTP
+GEO --> NOM : HTTP
+AUTH --> SMTP : SMTP
+WH --> REC : POST + X-Webhook-Signature (HMAC)
+@enduml

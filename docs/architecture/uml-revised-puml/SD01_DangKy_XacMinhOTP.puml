@@ -1,0 +1,176 @@
+@startuml SD01_DangKy_XacMinhOTP
+!include _style.iuml
+autonumber
+title Sequence Diagram 1 — Xác thực: đăng ký, xác minh OTP, gửi lại mã, đăng nhập\n(trọng tâm UC-02; liên quan UC-01, UC-03, UC-04)
+
+actor "Khách / người dùng\nchưa xác minh" as U
+boundary "Web SPA" as W
+participant "NestJS pipeline\n(ThrottlerGuard,\nValidationPipe)" as H <<framework>>
+control ":AuthController" as AC
+control ":AuthService" as AS
+participant ":EmailDeliveryService" as ED
+participant ":SmtpTransport" as SMTP <<external>>
+database ":PrismaService" as P
+
+note over H : Lifeline minh họa pipeline của framework,\nkhông phải lớp nghiệp vụ. Endpoint /auth/* là @Public.
+
+== UC-01 Đăng ký tài khoản người gửi ==
+U -> W : nhập họ tên, email, mật khẩu
+W -> H : POST /api/v1/auth/register (RegisterDto)
+alt vượt 4 lần / phút / IP hoặc DTO sai
+  H --> W : 429 / 400
+else hợp lệ
+  H -> AC : register(dto)
+  AC -> AS : register(input)
+  alt mật khẩu > 72 byte UTF-8
+    AS --> AC : BadRequestException
+    AC --> H : lỗi
+    H --> W : 400
+  else
+    AS -> AS : normaliseEmail(email)
+    AS -> P : user.create({email, name, passwordHash: bcrypt, role: SENDER})
+    alt email đã tồn tại (unique, P2002)
+      P --> AS : P2002
+      AS --> AC : ConflictException
+      AC --> H : lỗi
+      H --> W : 409 Email đã được đăng ký
+    else tạo thành công
+      P --> AS : user (emailVerified = false)
+      AS -> AS : createAndSendCode(user)
+      activate AS
+      AS -> P : emailVerificationCode.updateMany({userId, consumedAt: null}, {consumedAt: now})
+      AS -> AS : otpHash(email, code)
+      AS -> P : emailVerificationCode.create({codeHash, expiresAt: now + 10 phút})
+      AS -> ED : sendVerificationCode(to, name, code)
+      ED -> SMTP : sendMail(message)
+      deactivate AS
+      alt SMTP lỗi
+        SMTP --> ED : lỗi
+        ED --> AS : lỗi
+        AS -> P : emailVerificationCode.delete({id})
+        AS -> P : user.delete({id})
+        note right : hiện trạng code;\nSRS ghi TBD-01
+        AS --> AC : ServiceUnavailableException
+        AC --> H : lỗi
+        H --> W : 503 — không báo đã gửi mã
+      else gửi thành công
+        SMTP --> ED : OK
+        AS --> AC : { id, email, verificationRequired: true }
+        AC --> H : kết quả
+        H --> W : 201 Created
+        W --> U : chuyển màn hình xác minh
+      end
+    end
+  end
+end
+
+== UC-03 Gửi lại mã xác minh (tùy chọn) ==
+opt người dùng nhấn "Gửi lại mã"
+  W -> H : POST /api/v1/auth/resend-verification (ResendVerificationDto)
+  alt vượt 3 lần / phút / IP
+    H --> W : 429
+  else
+    H -> AC : resend(dto)
+    AC -> AS : resendVerification(email)
+    AS -> AS : normaliseEmail(email)
+    AS -> P : user.findUnique({email})
+    alt không tồn tại / đã xác minh / bị khóa
+      AS --> AC : { ok, message chung } — không tạo mã
+    else cần xác minh
+      AS -> P : emailVerificationCode.findFirst({userId, consumedAt: null}, mới nhất)
+      alt mã gần nhất cấp < 60 giây
+        AS --> AC : { ok, message chung }
+      else
+        AS -> AS : createAndSendCode(user)
+        note right : vô hiệu mã cũ, tạo mã mới,\ngửi qua SMTP (như bước 13–17)
+        alt SMTP lỗi
+          AS -> P : emailVerificationCode.delete({id})
+          AS --> AC : lỗi gửi mã
+        else
+          AS --> AC : { ok, message chung }
+        end
+      end
+    end
+    AC --> H : kết quả
+    H --> W : 200 thông báo chung / 503 khi SMTP lỗi
+  end
+end
+
+== UC-02 Xác minh email bằng OTP ==
+U -> W : nhập email và OTP 6 số
+W -> H : POST /api/v1/auth/verify-email (VerifyEmailDto)
+alt vượt 6 lần / phút / IP
+  H --> W : 429
+else
+  H -> AC : verifyEmail(dto)
+  AC -> AS : verifyEmail(email, code)
+  AS -> AS : normaliseEmail(email)
+  AS -> P : user.findUnique({email})
+  alt không tồn tại / đã xác minh / bị khóa
+    AS --> AC : BadRequestException
+    AC --> H : lỗi
+    H --> W : 400 Mã không hợp lệ hoặc hết hạn
+  else tài khoản cần xác minh
+    AS -> P : emailVerificationCode.findFirst({userId, consumedAt: null}, mới nhất)
+    alt không có mã còn hiệu lực / đã hết hạn
+      AS --> AC : BadRequestException
+      AC --> H : lỗi
+      H --> W : 400 — hướng dẫn gửi lại mã (UC-03)
+    else đã sai ≥ 5 lần
+      AS --> AC : HttpException 429
+      AC --> H : lỗi
+      H --> W : 429 — yêu cầu xin mã mới
+    else còn hiệu lực
+      AS -> AS : otpHash(email, code)
+      note right : so sánh timing-safe với codeHash
+      alt mã sai
+        AS -> P : emailVerificationCode.update({id}, {attempts + 1})
+        AS --> AC : BadRequestException
+        AC --> H : lỗi
+        H --> W : 400 Mã không hợp lệ
+      else mã đúng
+        AS -> P : $transaction(fn)
+        activate P
+        AS -> P : tx.emailVerificationCode.update({id}, {consumedAt: now})
+        AS -> P : tx.emailVerificationCode.updateMany({userId, consumedAt: null}, {consumedAt: now})
+        AS -> P : tx.user.update({id}, {emailVerified: true})
+        deactivate P
+        AS --> AC : { verified: true, email }
+        AC --> H : kết quả
+        H --> W : 200
+        W --> U : xác minh thành công, chuyển Đăng nhập
+      end
+    end
+  end
+end
+
+== UC-04 Đăng nhập ==
+U -> W : nhập email, mật khẩu
+W -> H : POST /api/v1/auth/login (LoginDto)
+alt vượt 8 lần / phút / IP
+  H --> W : 429
+else
+  H -> AC : login(dto)
+  AC -> AS : login(input)
+  AS -> AS : normaliseEmail(email)
+  AS -> P : user.findUnique({email})
+  note right : luôn so bcrypt (kể cả email không tồn tại)\nđể không lộ email qua thời gian phản hồi
+  alt sai mật khẩu / bị khóa / vai trò SYSTEM
+    AS --> AC : UnauthorizedException("Invalid credentials")
+    AC --> H : lỗi
+    H --> W : 401 — không cấp token
+  else chưa xác minh email
+    AS --> AC : UnauthorizedException("EMAIL_NOT_VERIFIED")
+    AC --> H : lỗi
+    H --> W : 401
+    W --> U : chuyển màn nhập OTP (UC-02)
+  else hợp lệ
+    AS -> AS : tokenHash(refreshToken)
+    AS -> P : refreshSession.create({userId, tokenHash, expiresAt: now + 7 ngày})
+    AS --> AC : { accessToken (15 phút), refreshToken, expiresIn, user }
+    AC --> H : kết quả
+    H --> W : 200
+    W --> U : chuyển trang theo vai trò
+  end
+end
+@enduml

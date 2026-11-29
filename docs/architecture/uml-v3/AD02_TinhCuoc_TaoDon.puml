@@ -1,0 +1,100 @@
+@startuml AD02_TinhCuoc_TaoDon
+!include _style.iuml
+title Activity Diagram 2 — Tạo đơn giao nhận (trọng tâm UC-11; liên quan UC-09, UC-10)
+
+|Người gửi (Sender / Admin)|
+start
+:Mở form "Tạo đơn giao hàng";
+|Hệ thống MoveFlow|
+if (Vai trò Sender hoặc Admin?) then (Không)
+  :403 — không có quyền tạo đơn;
+  stop
+endif
+:Hiển thị bản đồ và form;
+
+repeat
+  |Người gửi (Sender / Admin)|
+  :UC-09: nhập địa chỉ (3–200 ký tự),
+  kéo ghim hoặc dùng GPS cho điểm lấy;
+  |Dịch vụ bản đồ (Nominatim / OSRM)|
+  :Nominatim: tìm địa chỉ (≤ 5 kết quả)
+  hoặc reverse geocoding;
+  |Hệ thống MoveFlow|
+  if (Có kết quả?) then (Có)
+    :Cập nhật ghim và địa chỉ A / B;
+  else (Không / lỗi)
+    :Báo lỗi, không bịa gợi ý địa chỉ;
+  endif
+  |Người gửi (Sender / Admin)|
+  :Nhập kiện hàng (> 0), chọn STANDARD / EXPRESS,
+  yêu cầu báo giá (UC-10);
+  |Hệ thống MoveFlow|
+  :Kiểm tra DTO; lấy PricingRule đang hiệu lực
+  (version cao nhất);
+  |Dịch vụ bản đồ (Nominatim / OSRM)|
+  :OSRM: quãng đường và tuyến A → B;
+  |Hệ thống MoveFlow|
+  if (Có bảng giá và OSRM trả tuyến?) then (Có)
+    :Phí = (cơ bản + km × giá/km + max(0, kg − ngưỡng) × giá/kg)
+    × hệ số dịch vụ, làm tròn half-up đến đồng;
+    :Hiển thị phí, cự ly, thời gian, tuyến
+    (chưa lưu gì);
+  else (Không)
+    :Báo lỗi (400 / 503); không tính
+    theo đường chim bay;
+  endif
+  |Người gửi (Sender / Admin)|
+repeat while (Xác nhận "Tạo đơn"?) is (Chưa — chỉnh lại)
+-> Có;
+
+|Hệ thống MoveFlow|
+:Kiểm tra quyền và DTO (client không gửi phí);
+:Tính lại phí từ bảng giá hiện hành
+(gọi OSRM TRƯỚC khi mở transaction);
+if (Tính lại phí thành công?) then (Không)
+  :400 / 503 — dừng, không tạo đơn,
+  không dùng phí cũ hay đường chim bay;
+  stop
+endif
+
+:Số lần thử = 0;
+while (Chưa lưu thành công?) is (Thử tạo đơn)
+  :Số lần thử + 1;
+  partition "Transaction tạo đơn" {
+    :Lưu 2 địa chỉ (geography WGS84);
+    :Sinh trackingCode 16 ký tự hex in hoa;
+    :Tạo Shipment RECEIVED + Parcel,
+    chốt fee và feeBreakdown (snapshot);
+    :Ghi lịch sử null → RECEIVED;
+    :Ghi WebhookEvent + WebhookDelivery (outbox,
+    chưa gửi HTTP trong transaction);
+  }
+  if (Kết quả transaction?) then (COMMIT thành công)
+    :Đơn đã được lưu;
+  elseif () then (Trùng trackingCode (P2002))
+    :ROLLBACK toàn bộ;
+    if (Đã thử 3 lần?) then (Có)
+      :409 — không sinh được mã vận đơn,
+      không tạo đơn;
+      stop
+    endif
+  else (Lỗi khác)
+    :ROLLBACK toàn bộ;
+    :Báo lỗi, không thử lại,
+    không để dữ liệu dở dang;
+    stop
+  endif
+endwhile (Đã lưu)
+
+:Thử tự động phân công (TS-02, xem AD03);
+if (Có tài xế được mời?) then (Có)
+  :Tạo lời mời PENDING;
+else (Không / lỗi phân công)
+  :Chỉ ghi log; đơn vẫn RECEIVED
+  trong hàng chờ điều phối;
+endif
+:201 — trả mã vận đơn và chi tiết đơn;
+|Người gửi (Sender / Admin)|
+:Nhận mã vận đơn;
+stop
+@enduml

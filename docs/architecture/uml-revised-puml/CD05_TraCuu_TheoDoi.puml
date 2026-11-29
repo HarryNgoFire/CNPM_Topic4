@@ -1,0 +1,137 @@
+@startuml CD05_TraCuu_TheoDoi
+!include _style.iuml
+skinparam classAttributeIconSize 0
+skinparam nodesep 40
+skinparam ranksep 50
+hide empty members
+title Class Diagram chi tiết 5 — Tra cứu và theo dõi đơn (UC-14; UC-13, 15)\n(class và method mà SD05 gọi; chữ ký theo CD00a)
+
+package "GUI / Presentation — Controllers & Guard" #F3F8FD {
+ class SecurityGuard <<guard>> {
+    - reflector: Reflector
+    - jwt: JwtService
+    - db: PrismaService
+    + canActivate(ctx: ExecutionContext): Promise<boolean>
+  }
+  class TrackingController {
+    - service: ShipmentsService
+    + tracking(code: string)
+  }
+  class ShipmentsController {
+    - service: ShipmentsService
+    - dispatch: DispatchService
+    + get(id, actor: Actor)
+    + live(id, actor: Actor)
+  }
+}
+
+package "BUS / Business — Services" #FFF9EE {
+  class ShipmentsService {
+    - db: PrismaService
+    - pricing: PricingService
+    - events: WebhooksService
+    - routing: RoutingService
+    + tracking(code: string)
+    + get(id: string, actor: Actor)
+    + live(id: string, actor: Actor): Promise<LiveTrackingResponse>
+  }
+}
+
+package "DAL / Data access — Prisma" #EEF7EE {
+  class PrismaService {
+    + user: ModelDelegate<User>
+    + shipment: ModelDelegate<Shipment>
+    + driverAssignment: ModelDelegate<DriverAssignment>
+    + $queryRaw(sql): Promise<rows>
+  }
+ interface ModelDelegate <<Prisma generated>> {
+    + findUnique(args)
+    + findFirst(args)
+  }
+}
+
+package "Thực thể (mô hình miền, CD00b)" as ENT #FDFDFD {
+  class Shipment {
+    id: UUID
+    trackingCode: String[16] {unique}
+    status: ShipmentStatus
+    serviceType: ServiceType
+    fee: Decimal {readOnly}
+    feeBreakdown: JSON {readOnly}
+    reason: String [0..1]
+    createdAt: DateTime
+    updatedAt: DateTime
+  }
+  class User {
+    id: UUID
+    email: String {unique}
+    name: String
+    passwordHash: String
+    role: Role
+    active: Boolean
+    emailVerified: Boolean
+    createdAt: DateTime
+  }
+  class DriverAssignment {
+    id: UUID
+    status: AssignmentStatus
+    assignedAt: DateTime
+    expiresAt: DateTime
+    respondedAt: DateTime [0..1]
+  }
+  class Address {
+    line: String
+    ward: String
+    district: String
+    city: String
+    {field} location: Point(4326)
+  }
+  class Parcel {
+    weightKg: Decimal
+    lengthCm: Decimal
+    widthCm: Decimal
+    heightCm: Decimal
+  }
+  enum AssignmentStatus {
+    PENDING
+    ACCEPTED
+    REJECTED
+    EXPIRED
+    COMPLETED
+  }
+  enum Role {
+    SENDER
+    DRIVER
+    DISPATCHER
+    ADMIN
+    SYSTEM
+  }
+  enum ServiceType {
+    STANDARD
+    EXPRESS
+  }
+  enum ShipmentStatus {
+    RECEIVED
+    EN_ROUTE_PICKUP
+    ARRIVED_PICKUP
+    IN_TRANSIT
+    OUT_FOR_DELIVERY
+    ARRIVED_DROPOFF
+    DELIVERED
+    CANCELLED
+    DELIVERY_FAILED
+  }
+}
+
+SecurityGuard --> PrismaService
+ShipmentsController --> ShipmentsService
+ShipmentsService --> PrismaService
+TrackingController --> ShipmentsService
+PrismaService ..> ModelDelegate
+PrismaService ..> ENT : delegate truy cập
+User "1" -- "0..*" Shipment : gửi (sender) >
+Shipment "0..*" --> "1" Address : pickup
+Shipment "0..*" --> "1" Address : dropoff
+Shipment "1" -- "0..1" Parcel : có >
+Shipment "1" -- "0..*" DriverAssignment : lời mời >
+@enduml

@@ -1,0 +1,183 @@
+@startuml SD04_LayHang_GiaoHang_ThatBai
+!include _style.iuml
+autonumber
+title Sequence Diagram 4 — Lấy hàng và giao hàng (trọng tâm UC-26; liên quan UC-21, UC-23, UC-24, UC-25, UC-27, UC-28)
+
+actor "Tài xế" as T
+boundary "Web SPA" as W
+participant "NestJS pipeline\n(Throttler, SecurityGuard,\nValidationPipe)" as H <<framework>>
+control ":DriversController" as DRC
+control ":ShipmentsController" as SC
+control ":ShipmentsService" as SS
+control ":DispatchService" as DS
+participant "GeoUtils" as G <<utility>>
+control ":RoutingService" as RS
+participant ":OsrmApi" as OSRM <<external>>
+control ":WebhooksService" as WH
+database ":PrismaService" as P
+
+== UC-21 Cập nhật vị trí GPS (lặp suốt chuyến, song song các bước dưới) ==
+loop khi chuyến còn hoạt động
+  W -> H : PATCH /api/v1/drivers/me/location (DriverLocationDto)
+  H -> DRC : location(actor, dto)
+  DRC -> DS : location(actor, input)
+  DS -> DS : driverFor(actor)
+  DS -> P : $transaction(fn)
+  activate P
+  DS -> P : tx.$queryRaw(SELECT Driver FOR UPDATE, mẫu trước)
+  DS -> G : evaluateDriverGps(input)
+  alt sai định dạng (tọa độ WGS84 / thời gian)
+    DS --> DRC : BadRequestException
+  else không đạt (accuracy > 200 m, cũ > 120 giây, lệch tương lai > 30 giây,\ntimestamp không tăng, tốc độ bất khả thi)
+    DS --> DRC : { accepted: false, reason } — không lưu
+  else đạt
+    DS -> P : tx.$executeRaw(UPDATE Driver SET currentLocation,\nlocationAccuracyM, locationCapturedAt)
+    DS --> DRC : { accepted: true }
+  end
+  deactivate P
+  DRC --> H : kết quả
+  H --> W : 200 / 400
+end
+note over W, P : Mẫu GPS chỉ dùng xác nhận "đã đến" khi tuổi ≤ 30 giây, accuracy ≤ 50 m (geofence).\nGPS mô phỏng trong chế độ demo không phải bằng chứng vị trí thật.
+
+== UC-23 Xem dẫn đường theo chặng ==
+T -> W : mở chuyến đang giao
+W -> H : GET /api/v1/shipments/{id}/navigation
+H -> SC : navigation(id, actor)
+SC -> SS : navigation(id, actor)
+SS -> P : shipment.findUnique({id})
+SS -> P : driverAssignment.findFirst({shipmentId, tài xế, trạng thái hợp lệ})
+alt không có quyền
+  SS --> SC : ForbiddenException / NotFoundException
+  SC --> H : lỗi
+  H --> W : 403 / 404
+else có quyền
+  SS -> P : $queryRaw(tọa độ điểm đến theo phase + vị trí tài xế)
+  note right : trước UC-25: điểm đến là A,\nkhông trả đích / tuyến giao B
+  SS -> RS : getRoute([vị trí hiện tại, điểm đến])
+  RS -> OSRM : route(coordinates)
+  alt OSRM lỗi
+    OSRM --> RS : lỗi
+    RS --> SS : lỗi
+    note right of SS : route = null, routingError
+  else
+    OSRM --> RS : tuyến
+    RS --> SS : RouteResult
+  end
+  SS -> G : evaluateGeofenceArrival(input)
+  SS --> SC : NavigationResponse (phase, điểm đến, tuyến?, eligible, distanceM)
+  SC --> H : kết quả
+  H --> W : 200
+  W --> T : hiển thị dẫn đường
+end
+
+== UC-24 Xác nhận đến điểm lấy — luồng chung của transition() ==
+T -> W : nhấn "Đã đến điểm lấy"
+W -> H : POST /api/v1/shipments/{id}/transition (TransitionDto { toStatus: ARRIVED_PICKUP })
+H -> SC : transition(id, dto, actor)
+SC -> SS : transition(id, input, actor)
+group transition() — luồng chung, một transaction
+  SS -> P : $transaction(fn)
+  activate P
+  SS -> P : tx.$queryRaw(SELECT Shipment FOR UPDATE)
+  SS -> P : tx.shipment.findUnique({id})
+  alt trạng thái đích = trạng thái hiện tại
+    SS -> P : tx.driverAssignment.findFirst({shipmentId, userId, trạng thái được phép})
+    alt có quyền hành động và assignment hợp lệ
+      SS --> SC : shipment được giới hạn dữ liệu (idempotent)
+    else không hợp lệ
+      SS --> SC : ForbiddenException (ROLLBACK)
+    end
+  else
+    SS -> P : tx.driverAssignment.findFirst({shipmentId, PENDING | ACCEPTED}, include driver)
+    SS -> SS : canTransition(current, toStatus)
+    alt không phải tài xế có lời mời ACCEPTED / chuyển trạng thái sai
+      SS --> SC : ForbiddenException / ConflictException (ROLLBACK)
+    else hợp lệ về quyền và trạng thái
+      opt toStatus là ARRIVED_PICKUP hoặc ARRIVED_DROPOFF
+        SS -> P : tx.$queryRaw(vị trí, accuracy, capturedAt của Driver)
+        SS -> P : tx.$queryRaw(tọa độ điểm đích)
+        SS -> G : evaluateGeofenceArrival(input)
+      end
+      alt không đạt geofence (thiếu vị trí, > 30 giây, > 50 m, > 100 m)\nhoặc lý do sai (DELIVERY_FAILED cần 1–255 ký tự)
+        SS --> SC : ConflictException / BadRequestException (ROLLBACK)
+      else đạt mọi kiểm tra
+        SS -> P : tx.shipment.update({id}, {status, reason?})
+        SS -> P : tx.shipmentStatusHistory.create({from → to, changedBy, reason?})
+        SS -> WH : record(tx, shipment, from, to)
+        opt toStatus là DELIVERED / DELIVERY_FAILED / CANCELLED (trạng thái cuối)
+          SS -> P : tx.driverAssignment.update({id}, {COMPLETED})
+          SS -> P : tx.$queryRaw(SELECT Driver FOR UPDATE)
+          SS -> P : tx.driver.update({id}, {AVAILABLE})
+        end
+        SS --> SC : shipment theo quyền (COMMIT)
+      end
+    end
+  end
+  deactivate P
+end
+alt thành công (đã COMMIT)
+  SC --> H : shipment
+  H --> W : 200
+  W --> T : ARRIVED_PICKUP — bật "Đã lấy hàng"
+else bị từ chối
+  SC --> H : lỗi
+  H --> W : 403 / 409 kèm lý do (ví dụ còn cách X m)
+  W --> T : giữ trạng thái, hiển thị lỗi
+end
+
+== UC-25 Xác nhận đã lấy hàng ==
+T -> W : nhấn "Đã lấy hàng"
+W -> H : POST …/transition { toStatus: OUT_FOR_DELIVERY }
+H -> SC : transition(id, dto, actor)
+SC -> SS : transition(id, input, actor)
+ref over SS, P : transition() — luồng chung (như nhóm UC-24), không cần geofence
+alt COMMIT thành công
+  SC --> H : shipment
+  H --> W : 200
+  W -> H : GET …/navigation (chặng giao, UC-23)
+else bị từ chối (chưa ARRIVED_PICKUP, yêu cầu lặp sai)
+  SC --> H : lỗi
+  H --> W : 409 — giữ trạng thái
+end
+
+== UC-26 Xác nhận đến điểm giao ==
+T -> W : nhấn "Đã đến điểm giao"
+W -> H : POST …/transition { toStatus: ARRIVED_DROPOFF }
+H -> SC : transition(id, dto, actor)
+SC -> SS : transition(id, input, actor)
+ref over SS, P : transition() — luồng chung UC-24, geofence điểm B, ghi một lần
+alt không đạt quyền / geofence / trạng thái
+  SC --> H : lỗi (ROLLBACK)
+  H --> W : 403 / 409 kèm lý do
+  W --> T : giữ trạng thái, hiển thị lỗi
+else COMMIT thành công
+  SC --> H : shipment theo quyền
+  H --> W : 200
+  W --> T : bật "Hoàn tất" và "Giao thất bại"
+end
+
+== UC-27 Hoàn tất / UC-28 Ghi nhận giao thất bại ==
+alt Hoàn tất giao hàng (từ ARRIVED_DROPOFF)
+  T -> W : nhấn "Hoàn tất"
+  W -> H : POST …/transition { toStatus: DELIVERED }
+  H -> SC : transition(id, dto, actor)
+  SC -> SS : transition(id, input, actor)
+  ref over SS, P : transition() — luồng chung (như nhóm UC-24): Shipment DELIVERED, lịch sử,\nsự kiện, lời mời COMPLETED, Driver AVAILABLE — cùng MỘT transaction
+else Giao thất bại (từ OUT_FOR_DELIVERY / ARRIVED_DROPOFF; IN_TRANSIT chỉ để tương thích)
+  T -> W : nhập lý do, nhấn "Giao thất bại"
+  W -> H : POST …/transition { toStatus: DELIVERY_FAILED, reason }
+  H -> SC : transition(id, dto, actor)
+  SC -> SS : transition(id, input, actor)
+  ref over SS, P : transition() — luồng chung (như nhóm UC-24): kiểm tra nguồn, lý do 1–255 ký tự;\nShipment DELIVERY_FAILED + lý do, lịch sử, sự kiện, lời mời COMPLETED,\nDriver AVAILABLE — cùng MỘT transaction
+end
+alt COMMIT thành công
+  SC --> H : shipment
+  H --> W : 200
+  W --> T : báo hoàn tất / đã ghi nhận thất bại, đóng chuyến
+else bị từ chối (sai trạng thái nguồn, lý do không hợp lệ, không phải tài xế được gán)
+  SC --> H : lỗi
+  H --> W : 400 / 403 / 409
+  W --> T : giữ trạng thái, hiển thị lỗi — KHÔNG báo thành công
+end
+@enduml

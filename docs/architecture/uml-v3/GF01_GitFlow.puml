@@ -1,0 +1,39 @@
+@startuml GF01_GitFlow
+!include _style.iuml
+skinparam ParticipantPadding 12
+skinparam BoxPadding 10
+title Git Flow thực tế — HarryNgoFire/CNPM_Topic4 (lấy từ lịch sử git, 85 commit, cập nhật 28/11/2026)
+
+participant "main" as MAIN
+participant "feature/\nm4-testing" as M4T
+participant "feature/\nm2-backend-services" as M2
+participant "docs/\nm4-report-update" as DOC4
+participant "feat/\nfix-picker-map" as PICK
+participant "chimpk_\ndestroy_your_repo" as CHIMPK
+participant "7 nhánh M3 / M4\n(tách từ 513f80a)" as M3
+
+note over MAIN : 09/10 Initial commit (17a3fc9)\n+ các commit "Add files via upload"
+MAIN -[#888888]-> M4T : 18/10 tách tại b041a7c
+MAIN -[#888888]-> M2 : 18/10 tách tại b041a7c
+MAIN -[#888888]-> DOC4 : 18/10 tách tại b041a7c
+M4T -> M2 : 24/10 PR #5 merge
+M4T -> MAIN : 24/10 PR #6 merge (3d616be)
+note over DOC4 : 24–25/10: 2 commit,\nchưa merge vào main
+note over M2 : 24/10: +1 commit,\nchưa merge vào main
+note over MAIN : 28/10, 05/11: commit trực tiếp\n("cập nhật chức năng",\n"feat: improve MoveFlow routing and email OTP")
+MAIN -[#888888]-> PICK : 08/11 tách tại f6cb4d3
+PICK -> MAIN : 09/11 PR #13 merge (569c038)
+note over PICK : 10/11: +1 commit chưa merge
+note over MAIN : 09–10/11: commit trực tiếp\n("cập nhật chức năng", "cập nhật chức năng login")
+MAIN -> CHIMPK : 10/11 merge main vào nhánh (62d546c)
+CHIMPK -> MAIN : 12/11 PR #14 merge (513f80a)
+MAIN -[#888888]-> M3 : 12/11 tách tại 513f80a
+note over M3 : docs/m3-data-model-security (+8)\nfeature/m3-auth-guard (+10)\nfeature/m3-integration (+5)\nfeature/m3-openapi-seed (+8)\nfeature/m3-state-machine (+8)\nqa/m4-final-regression (+1, 19/11)\nfeature/m4-tonghop-nguyennhan-lydo-project (+1, 26/11)\n— chưa merge vào main
+CHIMPK -> MAIN : 28/11 PR #16 merge (6b3870f) — HEAD hiện tại
+
+note across
+  Mô hình thực tế: trunk-based trên main + nhánh tính năng, merge qua Pull Request GitHub (#5, #6, #13, #14, #16);
+  có commit trực tiếp lên main. KHÔNG có nhánh develop / release / hotfix.
+  Mũi tên xám: tách nhánh; mũi tên đậm: merge.
+end note
+@enduml

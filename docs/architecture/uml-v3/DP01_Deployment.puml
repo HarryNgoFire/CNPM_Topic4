@@ -1,0 +1,48 @@
+@startuml DP01_Deployment
+!include _style.iuml
+skinparam nodesep 40
+skinparam ranksep 60
+title Deployment Diagram — MoveFlow (compose.yaml; compose.maps.yaml tùy chọn)
+
+actor "Người dùng\n(trình duyệt)" as USER
+
+node "Docker host" {
+  node "web\nnginx:1.27-alpine\nport 3005 → 80" as WEB {
+    artifact "apps/web (static, read-only)" as STATIC
+    artifact "nginx.conf\n/api/ → api, /maps/ → tileserver" as NGINX
+  }
+  node "api\nDockerfile.api (NODE_ENV=production, user node)\nport 3001, healthcheck /api/v1/health" as API {
+    artifact "NestJS dist" as NEST
+  }
+  node "migrate\nDockerfile.api target build\nnpm run db:migrate (chạy xong thì thoát)" as MIG
+  node "db\npostgis/postgis:16-3.5\n127.0.0.1:5432" as DB {
+    database "topic4" as PG
+    artifact "volume db_data" as VOL
+  }
+  node "receiver\nnode:22 bookworm-slim\n127.0.0.1:4000" as REC {
+    artifact "scripts/webhook-receiver.mjs" as RECJS
+  }
+  node "compose.maps.yaml (tùy chọn)" as MAPS {
+    node "tileserver\nmaptiler/tileserver-gl:v4.11.0" as TS
+    node "osrm\nosrm-backend:v5.27.1" as OSRMS
+    node "nominatim\nmediagis/nominatim:5.3" as NOMS
+  }
+}
+
+cloud "Dịch vụ ngoài mặc định (.env)\nrouter.project-osrm.org\nnominatim.openstreetmap.org\nsmtp.gmail.com" as EXT
+
+USER --> WEB : HTTP :3005
+WEB --> API : /api/* (proxy)
+WEB --> TS : /maps/* (proxy)
+API --> PG : TCP 5432 (DATABASE_URL)
+MIG --> PG : áp migration
+API --> EXT : HTTPS / SMTP
+API ..> OSRMS : khi OSRM_BASE_URL=http://osrm:5000
+API ..> NOMS : khi GEOCODER_BASE_URL=http://nominatim:8080
+API --> REC : webhook POST
+
+note bottom of MIG
+  Thứ tự khởi động (depends_on):
+  db (healthy) → migrate (completed) → api (healthy) → web
+end note
+@enduml

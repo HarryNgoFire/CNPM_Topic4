@@ -19,7 +19,14 @@ function Api([string]$Method, [string]$Path, [string]$Token = "", $Body = $null)
   Invoke-RestMethod @p
 }
 function StatusOf($Script) {
-  try { & $Script | Out-Null; return 200 } catch { return [int]$_.Exception.Response.StatusCode }
+  try { & $Script | Out-Null; return 200 } catch {
+    $response = $_.Exception.Response
+    if ($null -ne $response) {
+      try { return [int]$response.StatusCode } catch {}
+      try { return [int]$response.StatusCode.value__ } catch {}
+    }
+    return 0
+  }
 }
 function Login([string]$Email) {
   (Api POST "/auth/login" "" @{ email = $Email; password = $Password }).accessToken
@@ -38,7 +45,12 @@ if ($ReceiverSecret) {
 }
 
 # Seed driver location is only valid for 5 minutes, so refresh it before booking.
-Api PATCH "/drivers/me/location" $driver @{ lat = 10.754; lng = 106.663 } | Out-Null
+Api PATCH "/drivers/me/location" $driver @{
+  lat = 10.754
+  lng = 106.663
+  accuracyM = 10
+  capturedAt = (Get-Date).ToUniversalTime().ToString("o")
+} | Out-Null
 
 $booking = @{
   pickupAddress  = @{ line = "12 Nguyen Trai"; ward = "1"; district = "5"; city = "HCMC"; lat = 10.754; lng = 106.663 }
@@ -53,19 +65,51 @@ Check "Quote returns fee > 0 (fee=$($quote.fee))" ($quote.fee -gt 0)
 $shipment = Api POST "/shipments" $sender $booking
 Check "Shipment created with status RECEIVED" ($shipment.status -eq "RECEIVED")
 
-$tasks = Api GET "/drivers/me/tasks" $driver
-$assignment = @($tasks) | Where-Object { $_.shipmentId -eq $shipment.id } | Select-Object -First 1
+$assignment = $null
+for ($i = 0; $i -lt 20; $i++) {
+  $tasks = Api GET "/drivers/me/tasks" $driver
+  $assignment = @($tasks) | Where-Object { $_.shipmentId -eq $shipment.id } | Select-Object -First 1
+  if ($null -ne $assignment) { break }
+  Start-Sleep -Milliseconds 500
+}
 Check "Driver A received the assignment" ($null -ne $assignment)
 
 Api POST "/assignments/$($assignment.id)/respond" $driver @{ action = "ACCEPT" } | Out-Null
-foreach ($s in "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED") {
+$r = Api POST "/shipments/$($shipment.id)/transition" $driver @{ toStatus = "EN_ROUTE_PICKUP" }
+Check "Transition to EN_ROUTE_PICKUP" ($r.status -eq "EN_ROUTE_PICKUP")
+
+Api PATCH "/drivers/me/location" $driver @{
+  lat = 10.754
+  lng = 106.663
+  accuracyM = 10
+  capturedAt = (Get-Date).ToUniversalTime().ToString("o")
+} | Out-Null
+
+$r = Api POST "/shipments/$($shipment.id)/transition" $driver @{ toStatus = "ARRIVED_PICKUP" }
+Check "Transition to ARRIVED_PICKUP" ($r.status -eq "ARRIVED_PICKUP")
+
+$r = Api POST "/shipments/$($shipment.id)/transition" $driver @{ toStatus = "OUT_FOR_DELIVERY" }
+Check "Transition to OUT_FOR_DELIVERY" ($r.status -eq "OUT_FOR_DELIVERY")
+
+Start-Sleep -Seconds 180
+Api PATCH "/drivers/me/location" $driver @{
+  lat = 10.772
+  lng = 106.698
+  accuracyM = 10
+  capturedAt = (Get-Date).ToUniversalTime().ToString("o")
+} | Out-Null
+
+$r = Api POST "/shipments/$($shipment.id)/transition" $driver @{ toStatus = "ARRIVED_DROPOFF" }
+Check "Transition to ARRIVED_DROPOFF" ($r.status -eq "ARRIVED_DROPOFF")
+
+foreach ($s in "DELIVERED") {
   $r = Api POST "/shipments/$($shipment.id)/transition" $driver @{ toStatus = $s }
   Check "Transition to $s" ($r.status -eq $s)
 }
 
 $t = Api GET "/tracking/$($shipment.trackingCode)"
 $timeline = ($t.history | ForEach-Object { $_.toStatus }) -join " > "
-Check "Timeline has 4 steps ($timeline)" ($timeline -eq "RECEIVED > IN_TRANSIT > OUT_FOR_DELIVERY > DELIVERED")
+Check "Timeline matches two-stage delivery ($timeline)" ($timeline -eq "RECEIVED > EN_ROUTE_PICKUP > ARRIVED_PICKUP > OUT_FOR_DELIVERY > ARRIVED_DROPOFF > DELIVERED")
 Check "Public tracking does not leak senderId" (-not ($t.PSObject.Properties.Name -contains "senderId"))
 "Tracking fields returned: " + (($t.PSObject.Properties.Name) -join ", ")
 

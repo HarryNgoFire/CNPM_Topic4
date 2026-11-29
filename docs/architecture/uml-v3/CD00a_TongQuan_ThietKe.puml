@@ -1,0 +1,299 @@
+@startuml CD00a_TongQuan_ThietKe
+!include _style.iuml
+skinparam linetype ortho
+skinparam nodesep 35
+skinparam ranksep 55
+skinparam classAttributeIconSize 0
+title Sơ đồ lớp thiết kế Backend cho các nghiệp vụ trọng tâm (Auth, Pricing, Shipments, Dispatch, Tracking, Geocoding, Webhook outbox)
+
+package "GUI / Presentation — Controllers & Guard" #F3F8FD {
+  class AuthController {
+    - service: AuthService
+    + register(dto: RegisterDto)
+    + verifyEmail(dto: VerifyEmailDto)
+    + resend(dto: ResendVerificationDto)
+    + login(dto: LoginDto)
+    + refresh(dto: RefreshDto)
+    + logout(dto: RefreshDto)
+  }
+  class GeocodingController {
+    - service: GeocodingService
+    + search(query: GeocodingSearchDto): GeocodedAddress[]
+    + reverse(query: GeocodingReverseDto): GeocodedAddress
+  }
+  class PricingController {
+    - service: PricingService
+    + quote(dto: BookingDto)
+    + list()
+    + revise(id, dto: PricingRuleDto)
+  }
+  class ShipmentsController {
+    - service: ShipmentsService
+    - dispatch: DispatchService
+    + create(dto: BookingDto, actor: Actor)
+    + list(page: ShipmentPageDto, actor: Actor)
+    + get(id, actor: Actor)
+    + navigation(id, actor: Actor)
+    + live(id, actor: Actor)
+    + transition(id, dto: TransitionDto, actor: Actor)
+  }
+  class TrackingController {
+    - service: ShipmentsService
+    + tracking(code: string)
+  }
+  class DispatchController {
+    - service: DispatchService
+    + assign(id, dto: AssignDto)
+    + respond(id, dto: RespondDto, actor: Actor)
+    + queue()
+    + drivers()
+  }
+  class DriversController {
+    - service: DispatchService
+    + tasks(actor: Actor)
+    + location(actor: Actor, dto: DriverLocationDto)
+    + status(actor: Actor, dto: DriverStatusDto)
+  }
+  class SecurityGuard <<guard>> {
+    - reflector: Reflector
+    - jwt: JwtService
+    - db: PrismaService
+    + canActivate(ctx: ExecutionContext): Promise<boolean>
+  }
+}
+
+package "BUS / Business — Services" #FFF9EE {
+  class AuthService {
+    - db: PrismaService
+    - jwt: JwtService
+    - emailDelivery: EmailDeliveryService
+    + register(input: RegisterDto)
+    + verifyEmail(email: string, code: string)
+    + resendVerification(email: string)
+    + login(input: LoginDto)
+    + refresh(token: string)
+    + logout(token: string)
+    - otpHash(email: string, code: string): string
+    - createAndSendCode(user): Promise<void>
+    - {static} normaliseEmail(email: string): string «module fn»
+    - {static} tokenHash(token: string): string «module fn»
+  }
+  class EmailDeliveryService {
+    + sendVerificationCode(to: string, name: string, code: string): Promise<void>
+  }
+  class GeocodingService {
+    + search(q: string, limit: number): Promise<GeocodedAddress[]>
+    + reverse(lat: number, lng: number): Promise<GeocodedAddress>
+  }
+  class PricingService {
+    - db: PrismaService
+    - routing: RoutingService
+    + quote(input: BookingDto): Promise<FeeBreakdown>
+    + listRules()
+    + revise(id, input: PricingRuleDto)
+    + {static} calculateFee(rule, km, kg, serviceType): FeeCalculation «module fn»
+  }
+  class RoutingService {
+    + getRoute(points: PointDto[]): Promise<RouteResult>
+    - fetchWithRetry(endpoint: URL, cacheKey: string): Promise<RouteResult>
+    - cacheRoute(key: string, result: RouteResult): void
+  }
+  class ShipmentsService {
+    - db: PrismaService
+    - pricing: PricingService
+    - events: WebhooksService
+    - routing: RoutingService
+    + create(input: BookingDto, actor: Actor): Promise<Shipment>
+    + list(page: ShipmentPageDto, actor: Actor)
+    + get(id: string, actor: Actor)
+    + tracking(code: string)
+    + transition(id: string, input: TransitionDto, actor: Actor): Promise<Shipment>
+    + navigation(id: string, actor: Actor): Promise<NavigationResponse>
+    + live(id: string, actor: Actor): Promise<LiveTrackingResponse>
+    - address(tx: TransactionClient, a: AddressDto): Promise<string>
+    + {static} canTransition(current, next): boolean «module fn»
+  }
+  class DispatchService {
+    - db: PrismaService
+    - events: WebhooksService
+    - running: boolean
+    + assign(shipmentId: string, preferredDriverId?: string)
+    + respond(id: string, action: ACCEPT | REJECT, actor: Actor)
+    + driverFor(actor: Actor): Promise<Driver>
+    + tasks(actor: Actor)
+    + location(actor: Actor, input: DriverLocationDto): Promise<LocationUpdateResult>
+    + status(actor: Actor, status: AVAILABLE | OFFLINE)
+    + queue()
+    + drivers()
+    + expireOne(id: string): Promise<void>
+    + tick(): Promise<void> «@Interval 10s»
+  }
+  class WebhooksService {
+    - db: PrismaService
+    + record(tx: TransactionClient, shipment, fromStatus, toStatus): Promise<void>
+    + subscribe(input: SubscriptionDto)
+    + tick(): Promise<void> «@Interval 1s»
+    + sendBatch()
+    + sendOne(id: string, leaseToken: string)
+  }
+  class GeoUtils <<module fn: common/geo.ts>> {
+    + {static} evaluateDriverGps(input): GpsEvaluationResult
+    + {static} evaluateGeofenceArrival(input): GeofenceArrivalResult
+    + {static} haversineDistanceMeters(p1, p2): number
+  }
+}
+
+package "DAL / Data access — Prisma" #EEF7EE {
+  class PrismaService {
+    + user: ModelDelegate<User>
+    + refreshSession: ModelDelegate<RefreshSession>
+    + emailVerificationCode: ModelDelegate<EmailVerificationCode>
+    + shipment: ModelDelegate<Shipment>
+    + shipmentStatusHistory: ModelDelegate<ShipmentStatusHistory>
+    + driver: ModelDelegate<Driver>
+    + driverAssignment: ModelDelegate<DriverAssignment>
+    + pricingRule: ModelDelegate<PricingRule>
+    + webhookEvent: ModelDelegate<WebhookEvent>
+    + webhookDelivery: ModelDelegate<WebhookDelivery>
+    + webhookSubscription: ModelDelegate<WebhookSubscription>
+    + $transaction(fn: (tx: TransactionClient) => T): Promise<T>
+    + $queryRaw(sql): Promise<rows>
+    + $executeRaw(sql): Promise<number>
+  }
+  interface ModelDelegate <<Prisma generated>> {
+    + findUnique(args)
+    + findUniqueOrThrow(args)
+    + findFirst(args)
+    + findMany(args)
+    + create(args)
+    + createMany(args)
+    + update(args)
+    + updateMany(args)
+    + delete(args)
+  }
+}
+
+package "DTO (common/dto.ts)" #FDFDF3 {
+  class RegisterDto {
+    email: string
+    name: string
+    password: string
+  }
+  class VerifyEmailDto {
+    email: string
+    code: string
+  }
+  class ResendVerificationDto {
+    email: string
+  }
+  class LoginDto {
+    email: string
+    password: string
+  }
+  class RefreshDto {
+    refreshToken: string
+  }
+  class PointDto {
+    lat: number
+    lng: number
+  }
+  class AddressDto {
+    line: string
+    ward: string
+    district: string
+    city: string
+  }
+  class ParcelDto {
+    weightKg: number
+    lengthCm: number
+    widthCm: number
+    heightCm: number
+  }
+  class BookingDto {
+    pickupAddress: AddressDto
+    dropoffAddress: AddressDto
+    parcel: ParcelDto
+    serviceType: ServiceType
+  }
+  class AssignDto {
+    driverId?: string
+  }
+  class RespondDto {
+    action: ACCEPT | REJECT
+  }
+  class TransitionDto {
+    toStatus: ShipmentStatus
+    reason?: string
+  }
+  class DriverLocationDto {
+    accuracyM: number
+    capturedAt: string
+  }
+  class GeocodingSearchDto {
+    q: string
+    limit: number = 5
+  }
+  class GeocodingReverseDto {
+    lat: number
+    lng: number
+  }
+}
+
+package "Hệ thống ngoài (HTTP / SMTP)" #F6F1FA {
+  interface SmtpTransport <<external: nodemailer>> {
+    + sendMail(message)
+  }
+  interface OsrmApi <<external: HTTP>> {
+    + route(coordinates): Route
+  }
+  interface NominatimApi <<external: HTTP>> {
+    + search(q): Place[]
+    + reverse(lat, lng): Place
+  }
+}
+
+AuthController --> AuthService
+GeocodingController --> GeocodingService
+PricingController --> PricingService
+ShipmentsController --> ShipmentsService
+ShipmentsController --> DispatchService
+TrackingController --> ShipmentsService
+DispatchController --> DispatchService
+DriversController --> DispatchService
+SecurityGuard --> PrismaService
+
+AuthService --> EmailDeliveryService
+AuthService --> PrismaService
+EmailDeliveryService ..> SmtpTransport
+GeocodingService ..> NominatimApi
+PricingService --> RoutingService
+PricingService --> PrismaService
+RoutingService ..> OsrmApi
+ShipmentsService --> PricingService
+ShipmentsService --> RoutingService
+ShipmentsService --> WebhooksService
+ShipmentsService --> PrismaService
+ShipmentsService ..> GeoUtils
+DispatchService --> WebhooksService
+DispatchService --> PrismaService
+DispatchService ..> GeoUtils
+WebhooksService --> PrismaService
+PrismaService ..> ModelDelegate
+
+AddressDto --|> PointDto
+DriverLocationDto --|> PointDto
+BookingDto *-- AddressDto
+BookingDto *-- ParcelDto
+
+note bottom of PrismaService
+  PrismaService extends PrismaClient (code). Mỗi thuộc tính là delegate do Prisma sinh ra;
+  trong $transaction, các lời gọi đi qua tx (TransactionClient) có cùng delegate.
+  ModelDelegate là mức trừu tượng hóa API Prisma, không phải lớp tự viết.
+  Không có Repository Pattern: Service gọi PrismaService trực tiếp (DI).
+end note
+note bottom of GeoUtils
+  «module fn»: hàm cấp module trong cùng file
+  (không phải method của class), đặt ở đây để
+  chỉ nơi định nghĩa và để truy vết lời gọi.
+end note
+@enduml

@@ -18,6 +18,39 @@ function createMockElement() {
   };
 }
 
+test("DriverTripController - mock arrival at pickup destination enables arrival state", () => {
+  let latestArrival = null;
+  class MockEngine {
+    ready() { return Promise.resolve(); }
+    setDriverLocation() {}
+    setRoute() {}
+    destroy() {}
+  }
+
+  const controller = new DriverTripController({
+    mapElement: createMockElement(),
+    shipmentId: "ship-demo",
+    api: {
+      get: async () => ({}),
+      post: async () => ({ status: "ARRIVED_PICKUP" }),
+      patch: async () => ({ accepted: true }),
+    },
+    MapEngineClass: MockEngine,
+    geolocation: { startLocationWatch: () => () => {} },
+    onStateChanged: (evt) => {
+      if (evt.arrival) latestArrival = evt.arrival;
+    },
+  });
+
+  controller.destination = { kind: "PICKUP", lat: 10.754, lng: 106.663 };
+  controller.setMockLocation({ lat: 10.754, lng: 106.663 }, true);
+
+  assert.equal(controller.arrival.eligible, true);
+  assert.equal(controller.arrival.distanceM, 0);
+  assert.equal(latestArrival.eligible, true);
+  assert.equal(latestArrival.distanceM, 0);
+});
+
 test("DriverTripController - phase transitions: TO_PICKUP draws A only; AT_PICKUP removes route; TO_DROPOFF draws B only", async () => {
   let endpointsSet = null;
   let routeSet = null;

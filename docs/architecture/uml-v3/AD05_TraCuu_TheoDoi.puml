@@ -1,0 +1,94 @@
+@startuml AD05_TraCuu_TheoDoi
+!include _style.iuml
+title Activity Diagram 5 — Tra cứu và theo dõi đơn (trọng tâm UC-14; liên quan UC-13, UC-15)
+
+|Người dùng (khách hoặc đã đăng nhập)|
+start
+if (Chọn chức năng?) then (Tra cứu công khai — UC-15)
+  :Nhập mã vận đơn;
+  :Giao diện chuyển mã sang chữ in hoa;
+  |Hệ thống MoveFlow|
+  note right
+    Endpoint công khai: người đã đăng nhập dùng
+    cũng nhận đúng dữ liệu như khách, không thêm quyền.
+  end note
+  if (Vượt 30 lần / phút / IP?) then (Có)
+    :429 — thử lại sau;
+    stop
+  endif
+  if (Mã gồm 12–16 ký tự A–Z, 0–9?) then (Không)
+    :400 — mã không hợp lệ;
+    stop
+  endif
+  :Tìm Shipment theo trackingCode;
+  if (Tìm thấy?) then (Không)
+    :404 — không tìm thấy;
+    stop
+  endif
+  :Trả CHỈ trường công khai: mã, trạng thái, thời điểm tạo,
+  thành phố lấy / giao, dòng thời gian (trạng thái, thời điểm);
+  note right
+    Không trả: GPS tài xế, ID / tên người gửi,
+    địa chỉ chi tiết, tọa độ, thông tin kiện,
+    người thực hiện, lý do.
+  end note
+  |Người dùng (khách hoặc đã đăng nhập)|
+  :Xem kết quả tra cứu;
+  stop
+else (Xem chi tiết và theo dõi — UC-13, UC-14)
+  :Mở chi tiết một đơn;
+  |Hệ thống MoveFlow|
+  :SecurityGuard: kiểm tra token, đọc lại User
+  (active, đã xác minh, role) ở MỖI request;
+  if (Token / tài khoản hợp lệ?) then (Không)
+    :401 — giao diện làm mới phiên (TS-01) một lần;
+    if (Làm mới thành công?) then (Không)
+      :Xóa phiên, yêu cầu đăng nhập lại;
+      stop
+    endif
+  endif
+  :UC-13: kiểm tra quyền trên ĐƠN: SENDER sở hữu,
+  DRIVER có lời mời PENDING / ACCEPTED / COMPLETED,
+  DISPATCHER, ADMIN;
+  if (Có quyền?) then (Không)
+    :403 / 404 — không trả dữ liệu riêng tư;
+    stop
+  endif
+  :Trả chi tiết đơn, kiện, địa chỉ, lịch sử
+  (trạng thái, người thực hiện, lý do, thời điểm);
+  note right
+    Phạm vi ẩn điểm B với DRIVER trước UC-25
+    trong response chi tiết: TBD-03 (BE-13 / BE-23).
+  end note
+  |Người dùng (khách hoặc đã đăng nhập)|
+  :Xem chi tiết và bản đồ A / B;
+  while (Trang còn mở và đơn chưa kết thúc?) is (Mỗi 10 giây)
+    if (Tab đang hiển thị?) then (Không)
+      :Bỏ qua lượt; cập nhật ngay khi quay lại tab;
+    else (Có)
+      |Hệ thống MoveFlow|
+      :GET /live: Guard + kiểm tra lại quyền
+      theo đơn ở mỗi request;
+      if (Kết quả?) then (Có vị trí)
+        :Trả vị trí, accuracy, thời điểm ghi
+        → giao diện cập nhật ghim tài xế;
+      elseif () then (Đơn đã kết thúc)
+        :Trả trạng thái cuối, không trả vị trí
+        → giao diện dừng polling, giữ bản đồ;
+      elseif () then (Chưa có tài xế / vị trí)
+        :Trả không có vị trí → giao diện báo chờ
+        định vị (không tạo tọa độ giả);
+      else (Lỗi API / mạng)
+        :Giao diện giữ hiển thị cũ, thử lại lượt sau;
+        note right
+          Hiện trạng code bỏ qua lỗi im lặng;
+          SRS UC-14 A3 yêu cầu hiển thị trạng thái lỗi.
+        end note
+      endif
+      |Người dùng (khách hoặc đã đăng nhập)|
+    endif
+  endwhile (Rời trang / đơn kết thúc)
+  :Dừng polling;
+  stop
+endif
+@enduml

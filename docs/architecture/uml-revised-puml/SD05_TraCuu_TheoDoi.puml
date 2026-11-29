@@ -1,0 +1,133 @@
+@startuml SD05_TraCuu_TheoDoi
+!include _style.iuml
+autonumber
+title Sequence Diagram 5 — Tra cứu và theo dõi đơn (trọng tâm UC-14; liên quan UC-13, UC-15)
+
+actor "Người dùng\n(khách hoặc đã đăng nhập)" as U
+boundary "Web SPA" as W
+participant "NestJS pipeline\n(ThrottlerGuard)" as H <<framework>>
+control ":SecurityGuard" as G
+control ":TrackingController" as TC
+control ":ShipmentsController" as SC
+control ":ShipmentsService" as SS
+database ":PrismaService" as P
+
+note over H : Lifeline minh họa pipeline của framework: nhận HTTP request,\ngọi Guard, chỉ gọi controller khi Guard cho phép.
+
+== UC-15 Tra cứu vận đơn công khai ==
+U -> W : nhập mã vận đơn
+W -> W : chuyển mã sang chữ in hoa
+W -> H : GET /api/v1/tracking/{code}
+alt vượt 30 lần / phút / IP (ThrottlerGuard)
+  H --> W : 429
+else
+  H -> G : canActivate(ctx)
+  G --> H : true (@Public — không cần token)
+  H -> TC : tracking(code)
+  alt không khớp ^[A-Z0-9]{12,16}$
+    TC --> H : BadRequestException
+    H --> W : 400 Mã không hợp lệ
+  else đúng định dạng
+    TC -> SS : tracking(code)
+    SS -> P : shipment.findUnique({trackingCode},\nselect: trackingCode, status, createdAt, pickup.city,\ndropoff.city, history(toStatus, occurredAt))
+    alt không tìm thấy
+      SS --> TC : NotFoundException
+      TC --> H : lỗi
+      H --> W : 404
+    else tìm thấy
+      SS --> TC : PublicTracking
+      TC --> H : kết quả
+      H --> W : 200
+      W --> U : trạng thái + dòng thời gian
+    end
+  end
+end
+note over U, P : Endpoint công khai không trả GPS tài xế, ID / tên người gửi, địa chỉ chi tiết, tọa độ, kiện hàng,\nngười thực hiện, lý do — kể cả khi người gọi đã đăng nhập (không có thêm quyền qua endpoint này).
+
+== UC-13 Xem chi tiết và lịch sử đơn ==
+U -> W : mở chi tiết đơn
+W -> H : GET /api/v1/shipments/{id} (Bearer token)
+H -> G : canActivate(ctx)
+G -> P : user.findUnique({id: sub})
+note right : đọc lại role, active, emailVerified\nở MỖI request (không tin role trong JWT)
+alt token sai / hết hạn / tài khoản khóa
+  G --> H : UnauthorizedException
+  H --> W : 401
+  W -> W : làm mới phiên (TS-01) một lần; thất bại → đăng nhập lại
+else role không được phép
+  G --> H : ForbiddenException
+  H --> W : 403
+else được phép
+  G --> H : true
+  H -> SC : get(id, actor)
+  SC -> SS : get(id, actor)
+  SS -> P : shipment.findUnique({id}, include parcel, pickup, dropoff, history)
+  alt không tồn tại
+    SS --> SC : NotFoundException
+    SC --> H : lỗi
+    H --> W : 404
+  else SENDER không sở hữu đơn
+    SS --> SC : ForbiddenException
+    SC --> H : lỗi
+    H --> W : 403 — không trả dữ liệu riêng tư
+  else DRIVER
+    SS -> P : driverAssignment.findFirst({shipmentId, driver.userId,\nPENDING | ACCEPTED | COMPLETED})
+    alt không có lời mời
+      SS --> SC : ForbiddenException
+      SC --> H : lỗi
+      H --> W : 403
+    else có
+      SS -> P : $queryRaw(tọa độ A, B)
+      SS --> SC : ShipmentDetail
+      note right : driverShipmentView che dropoff, ID B, feeBreakdown\ntrước UC-25 hoặc CANCELLED
+      SC --> H : kết quả
+      H --> W : 200
+    end
+  else SENDER sở hữu / DISPATCHER / ADMIN
+    SS -> P : $queryRaw(tọa độ A, B)
+    SS --> SC : ShipmentDetail (lịch sử: trạng thái, người thực hiện, lý do, thời điểm)
+    SC --> H : kết quả
+    H --> W : 200
+    W --> U : chi tiết, bản đồ A / B, lịch sử
+  end
+end
+
+== UC-14 Theo dõi vị trí tài xế trực tiếp ==
+loop mỗi 10 giây khi tab hiển thị và đơn chưa kết thúc
+  W -> H : GET /api/v1/shipments/{id}/live
+  H -> G : canActivate(ctx)
+  G -> P : user.findUnique({id: sub})
+  alt không hợp lệ
+    G --> H : Unauthorized / ForbiddenException
+    H --> W : 401 / 403
+    W -> W : 401 → làm mới phiên (TS-01); thất bại → đăng nhập lại
+  else được phép
+    G --> H : true
+    H -> SC : live(id, actor)
+    SC -> SS : live(id, actor)
+    SS -> P : shipment.findUnique({id})
+    alt DRIVER
+      SS -> P : driverAssignment.findFirst({shipmentId, tài xế, trạng thái cho phép})
+    end
+    alt không có quyền trên đơn
+      SS --> SC : Forbidden / NotFoundException
+      SC --> H : lỗi
+      H --> W : 403 / 404
+      W --> U : dừng polling và xóa dữ liệu riêng tư
+    else đơn đã kết thúc
+      SS --> SC : { status, driver: null }
+      SC --> H : kết quả
+      H --> W : 200
+      W --> U : dừng polling, giữ bản đồ và lộ trình
+    else đơn đang hoạt động
+      SS -> P : driverAssignment.findFirst({shipmentId, PENDING | ACCEPTED})
+      SS -> P : $queryRaw(vị trí, accuracy, capturedAt của tài xế)
+      SS --> SC : LiveTrackingResponse { status, driver? }
+      SC --> H : kết quả
+      H --> W : 200
+      W --> U : cập nhật ghim / báo chờ định vị (không tạo tọa độ giả)
+    end
+  end
+end
+note over W : createLivePoller: lỗi mạng/5xx báo vị trí cuối hoặc chưa có dữ liệu;\n401/403/404 dừng polling và xóa dữ liệu riêng tư.\nKhông chồng request; bỏ phản hồi muộn; bỏ qua tab ẩn.
+@enduml

@@ -4288,8 +4288,12 @@
             "format": "uuid"
           },
           "dropoffAddressId": {
-            "type": "string",
-            "format": "uuid"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Null for DRIVER before pickup or cancelled shipment"
           },
           "status": {
             "type": "string",
@@ -4317,7 +4321,15 @@
             "minimum": 0
           },
           "feeBreakdown": {
-            "$ref": "#/components/schemas/FeeQuoteResponse"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FeeQuoteResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Hidden for DRIVER before pickup or cancelled shipment"
           },
           "createdAt": {
             "type": "string",
@@ -5061,7 +5073,14 @@
                 "$ref": "#/components/schemas/AddressResponse"
               },
               "dropoff": {
-                "$ref": "#/components/schemas/AddressResponse"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AddressResponse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "history": {
                 "type": "array",
@@ -5102,7 +5121,14 @@
                         "$ref": "#/components/schemas/AddressResponse"
                       },
                       "dropoff": {
-                        "$ref": "#/components/schemas/AddressResponse"
+                        "oneOf": [
+                          {
+                            "$ref": "#/components/schemas/AddressResponse"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [

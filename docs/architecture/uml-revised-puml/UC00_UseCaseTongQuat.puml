@@ -1,0 +1,144 @@
+@startuml UC00_UseCaseTongQuat
+!include _style.iuml
+left to right direction
+skinparam packageStyle rectangle
+skinparam usecaseBackgroundColor #EAF2FB
+skinparam usecaseBorderColor #2E6DA4
+skinparam nodesep 14
+skinparam ranksep 110
+title Sơ đồ Use Case tổng quát — MoveFlow (36 use case, SRS IEEE mục 3.6.2)
+
+' ---- Tác nhân phía khách hàng (bên trái)
+actor "Khách\n(chưa đăng nhập)" as Guest
+actor "Người dùng hệ thống" as Auth
+actor "SENDER\n(Người gửi)" as Sender
+
+' ---- Tác nhân phía vận hành (bên phải)
+actor "DRIVER\n(Tài xế)" as Driver
+actor "DISPATCHER\n(Điều phối viên)" as Disp
+actor "ADMIN\n(Quản trị viên)" as Admin
+actor "Người vận hành /\nhệ thống giám sát" as Ops
+actor "SMTP" as SMTP <<hệ thống ngoài>>
+actor "Nominatim" as NOM <<hệ thống ngoài>>
+actor "OSRM" as OSRM <<hệ thống ngoài>>
+
+rectangle "Hệ thống MoveFlow" {
+  package "Tài khoản và phiên" {
+    usecase "UC-01 Đăng ký tài khoản người gửi" as UC01
+    usecase "UC-02 Xác minh email bằng OTP" as UC02
+    usecase "UC-03 Gửi lại mã xác minh email" as UC03
+    usecase "UC-04 Đăng nhập" as UC04
+    usecase "UC-05 Đăng xuất" as UC05
+    usecase "UC-06 Xem và cập nhật hồ sơ" as UC06
+    usecase "UC-07 Đổi mật khẩu" as UC07
+    usecase "UC-08 Xem trang tổng quan" as UC08
+  }
+  package "Đơn hàng và tra cứu" {
+    usecase "UC-09 Chọn địa chỉ và tọa độ lấy giao" as UC09
+    usecase "UC-10 Xem báo giá giao hàng" as UC10
+    usecase "UC-11 Tạo đơn giao nhận" as UC11
+    usecase "UC-12 Xem và lọc danh sách đơn" as UC12
+    usecase "UC-13 Xem chi tiết và lịch sử đơn" as UC13
+    usecase "UC-14 Theo dõi vị trí tài xế trực tiếp" as UC14
+    usecase "UC-15 Tra cứu vận đơn công khai" as UC15
+    usecase "UC-16 Hủy đơn của người gửi" as UC16
+  }
+  package "Điều phối" {
+    usecase "UC-17 Xem hàng chờ và tài xế điều phối" as UC17
+    usecase "UC-18 Phân công hoặc yêu cầu phân công lại" as UC18
+    usecase "UC-19 Xem công việc tài xế" as UC19
+    usecase "UC-20 Bật hoặc tắt trạng thái sẵn sàng" as UC20
+    usecase "UC-22 Nhận hoặc từ chối phân công" as UC22
+  }
+  package "Giao hàng" {
+    usecase "UC-21 Cập nhật vị trí GPS tài xế" as UC21
+    usecase "UC-23 Xem dẫn đường theo chặng" as UC23
+    usecase "UC-24 Xác nhận đến điểm lấy hàng" as UC24
+    usecase "UC-25 Xác nhận đã lấy hàng" as UC25
+    usecase "UC-26 Xác nhận đến điểm giao hàng" as UC26
+    usecase "UC-27 Hoàn tất giao hàng" as UC27
+    usecase "UC-28 Ghi nhận giao hàng thất bại" as UC28
+  }
+  package "Quản trị và vận hành" {
+    usecase "UC-29 Xem danh sách tài khoản" as UC29
+    usecase "UC-30 Tạo tài khoản tài xế / điều phối viên" as UC30
+    usecase "UC-31 Khóa hoặc kích hoạt tài khoản" as UC31
+    usecase "UC-32 Xem các phiên bản bảng giá" as UC32
+    usecase "UC-33 Tạo phiên bản bảng giá mới" as UC33
+    usecase "UC-34 Đăng ký webhook" as UC34
+    usecase "UC-35 Theo dõi webhook subscription và sự kiện" as UC35
+    usecase "UC-36 Kiểm tra trạng thái dịch vụ" as UC36
+  }
+}
+
+' ===== Bên trái: Khách, Người dùng hệ thống, SENDER
+Guest -- UC01
+Guest -- UC02
+Guest -- UC03
+Guest -- UC15
+
+UC04 -- Auth
+UC05 -- Auth
+UC06 -- Auth
+UC07 -- Auth
+UC15 -- Auth
+
+Sender -- UC08
+Sender -- UC09
+Sender -- UC10
+Sender -- UC11
+Sender -- UC12
+Sender -- UC13
+Sender -- UC14
+Sender -- UC16
+
+' ===== Bên phải: DRIVER, DISPATCHER, ADMIN, vận hành, hệ thống ngoài
+UC13 -- Driver
+UC14 -- Driver
+UC19 -- Driver
+UC20 -- Driver
+UC21 -- Driver
+UC22 -- Driver
+UC23 -- Driver
+UC24 -- Driver
+UC25 -- Driver
+UC26 -- Driver
+UC27 -- Driver
+UC28 -- Driver
+
+UC08 -- Disp
+UC12 -- Disp
+UC13 -- Disp
+UC14 -- Disp
+UC17 -- Disp
+UC18 -- Disp
+
+UC08 -- Admin
+UC09 -- Admin
+UC10 -- Admin
+UC11 -- Admin
+UC12 -- Admin
+UC13 -- Admin
+UC14 -- Admin
+UC17 -- Admin
+UC18 -- Admin
+UC29 -- Admin
+UC30 -- Admin
+UC31 -- Admin
+UC32 -- Admin
+UC33 -- Admin
+UC34 -- Admin
+UC35 -- Admin
+
+UC36 -- Ops
+
+UC01 -- SMTP
+UC03 -- SMTP
+UC09 -- NOM
+UC10 -- OSRM
+UC11 -- OSRM
+UC23 -- OSRM
+
+note "SENDER, DRIVER, DISPATCHER, ADMIN kế thừa\n«Người dùng hệ thống» (xem hình UC00b).\nTiền điều kiện đăng nhập / đã đăng nhập\nghi trong đặc tả từng UC (SRS 3.6.3).\nDRIVER chỉ dùng UC-13, UC-14 với đơn\nmình được phân công. ADMIN dùng UC-09–14\ntheo quyền tạo / xem đơn (SRS 3.6.2)." as N1
+note "Webhook receiver không tương tác khi đăng ký\n(UC-34 chỉ lưu URL/secret); receiver nhận sự kiện\ntrong kịch bản nền TS-03, không phải use case." as N2
+@enduml

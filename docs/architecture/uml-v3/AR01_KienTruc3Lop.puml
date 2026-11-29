@@ -1,0 +1,35 @@
+@startuml AR01_KienTruc3Lop
+!include _style.iuml
+skinparam componentStyle rectangle
+skinparam nodesep 30
+skinparam ranksep 45
+title Kiến trúc 3 lớp — MoveFlow (GUI – BUS – DAL, DTO hỗ trợ), ánh xạ thư mục thực tế
+
+package "GUI — Giao diện" #F3F8FD {
+  [Web SPA\napps/web/index.html, app.js] as SPA
+  [Bản đồ MapLibre\napps/web/map/*.js] as MAP
+  [REST Controllers + Guard\napps/api/src/modules/*/*.controller.ts\ncommon/security.ts] as CTRL
+}
+package "BUS — Nghiệp vụ" #FFF9EE {
+  [Services\nmodules/*/*.service.ts\n(Auth, Pricing, Routing, Shipments,\nDispatch, Webhooks, Geocoding, Users)] as SVC
+  [Tiện ích nghiệp vụ\ncommon/geo.ts (GPS, geofence)\nVALID_TRANSITIONS, calculateFee] as UTIL
+}
+package "DAL — Truy cập dữ liệu" #EEF7EE {
+  [PrismaService\nsrc/database/prisma.service.ts] as PRISMA
+  [Prisma schema + migrations\nprisma/schema.prisma, prisma/migrations] as SCHEMA
+  database "PostgreSQL 16 + PostGIS 3.5" as DB
+}
+package "DTO — Đối tượng truyền dữ liệu" #FDFDF3 {
+  [DTO + class-validator\ncommon/dto.ts] as DTO
+}
+
+SPA --> MAP
+SPA --> CTRL : HTTP JSON /api/v1\n(Bearer JWT)
+CTRL --> SVC : gọi method (DI)
+SVC --> UTIL
+SVC --> PRISMA : delegate / $transaction / $queryRaw
+PRISMA --> DB : SQL (adapter pg)
+SCHEMA ..> DB : migrate deploy
+CTRL ..> DTO : ValidationPipe
+SVC ..> DTO : tham số
+@enduml

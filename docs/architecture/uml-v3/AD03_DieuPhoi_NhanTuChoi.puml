@@ -1,0 +1,119 @@
+@startuml AD03_DieuPhoi_NhanTuChoi
+!include _style.iuml
+title Activity Diagram 3 — Điều phối tài xế (trọng tâm UC-18; liên quan UC-17, UC-19, UC-22, TS-02)
+
+|Dispatcher / Admin|
+start
+if (Nguồn kích hoạt phân công?) then (Dispatcher / Admin — UC-17, UC-18)
+  :Mở hàng chờ: đơn RECEIVED chưa có
+  lời mời hoạt động + danh sách tài xế;
+  if (Cách phân công?) then (Tự động)
+    :Chọn "Tự động gán gần nhất";
+  else (Chỉ định)
+    :Chọn đúng 1 tài xế (driverId);
+  endif
+  |Hệ thống MoveFlow|
+else (TS-02 — sau tạo đơn / từ chối /\nlời mời hết hạn / Scheduler 10 giây)
+  |Hệ thống MoveFlow|
+endif
+
+partition "assign() — một transaction" {
+  :Khóa Shipment (SELECT … FOR UPDATE);
+  if (Đơn tồn tại và còn RECEIVED?) then (Không)
+    :404 / 409 — không phân công;
+    stop
+  endif
+  if (Đã có lời mời PENDING / ACCEPTED?) then (Có)
+    :Trả lời mời hiện có, không ghi đè;
+    stop
+  endif
+  if (Chỉ định tài xế?) then (Không — tự động)
+    if (Đã mời đủ MAX_ASSIGNMENT_ATTEMPTS (mặc định 5)?) then (Có)
+      :Trả requiresDispatcher (MAX_ATTEMPTS);
+      :Đơn ở lại hàng chờ;
+      stop
+    endif
+    :Lọc tài xế AVAILABLE, tài khoản active,
+    vị trí ≤ MAX_LOCATION_AGE (mặc định 300 giây),
+    trong DISPATCH_RADIUS (mặc định 10 km),
+    không có lời mời hoạt động, chưa từng được mời đơn này;
+    :Chọn người gần điểm lấy nhất
+    (FOR UPDATE SKIP LOCKED);
+  else (Có — driverId)
+    :Kiểm tra ĐÚNG tài xế được chỉ định: AVAILABLE,
+    active, vị trí ≤ 300 giây, không có lời mời hoạt động
+    (không giới hạn bán kính / số lượt);
+  endif
+  if (Có tài xế hợp lệ?) then (Không)
+    :Trả requiresDispatcher (NO_AVAILABLE_DRIVER);
+    :Đơn ở lại hàng chờ;
+    stop
+  endif
+  :Tạo DriverAssignment PENDING,
+  expiresAt = now + ASSIGNMENT_TIMEOUT (mặc định 300 giây);
+}
+if (Vi phạm unique index lời mời hoạt động\n(phân công đồng thời)?) then (Có)
+  :ROLLBACK; 409 — đã được phân công;
+  stop
+endif
+
+|Tài xế|
+:UC-19: mở danh sách công việc (PENDING / ACCEPTED);
+note right
+  API hiện trả kèm địa chỉ lấy, giao và kiện hàng.
+  Cần đối chiếu BE-23 / TBD-03 (ẩn điểm B trước UC-25).
+end note
+if (Phản hồi? (UC-22)) then (Nhận / Từ chối)
+  |Hệ thống MoveFlow|
+  partition "respond() — một transaction" {
+    :Khóa Shipment; đọc lời mời;
+    if (Lời mời thuộc tài xế?) then (Không)
+      :403;
+      stop
+    endif
+    if (Đã có cùng quyết định?) then (Có)
+      :Trả kết quả cũ (idempotent);
+      stop
+    endif
+    if (Lời mời còn PENDING?) then (Không)
+      :409 — lời mời đã được xử lý;
+      stop
+    endif
+    if (Đã quá hạn?) then (Có)
+      :Lời mời → EXPIRED;
+    elseif () then (Nhận)
+      :Khóa Driver;
+      if (Tài xế AVAILABLE và đơn còn RECEIVED?) then (Không)
+        :409 — rollback, không đổi trạng thái;
+        stop
+      endif
+      :Driver → BUSY; Shipment → EN_ROUTE_PICKUP;
+      :Ghi lịch sử + sự kiện webhook;
+      :Lời mời → ACCEPTED;
+    else (Từ chối)
+      :Lời mời → REJECTED;
+    endif
+  }
+else (Không trả lời)
+  |Hệ thống MoveFlow|
+  :Scheduler (10 giây, bỏ qua nếu lượt trước đang chạy):
+  tìm ≤ 100 lời mời PENDING đã quá hạn;
+  :expireOne(): khóa Shipment, chỉ đánh dấu EXPIRED
+  nếu lời mời VẪN còn PENDING và quá hạn;
+endif
+|Hệ thống MoveFlow|
+if (Kết quả sau COMMIT?) then (ACCEPTED)
+  :Mở chuyến đang giao (AD04);
+  stop
+else (REJECTED / EXPIRED)
+  :Lời mời cũ không còn hoạt động;
+  :Gọi lại assign() cho đơn — vòng TS-02
+  (mời ứng viên kế tiếp hoặc giữ hàng chờ);
+  note right
+    Scheduler còn quét ≤ 100 đơn RECEIVED chưa có
+    lời mời và chưa đủ số lượt để gọi assign().
+    Các giá trị mặc định đọc từ biến môi trường (TBD-05).
+  end note
+  stop
+endif
+@enduml

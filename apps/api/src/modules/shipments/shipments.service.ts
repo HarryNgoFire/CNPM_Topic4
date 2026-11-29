@@ -13,6 +13,7 @@ import { Actor } from "../../common/security";
 import { AddressDto, BookingDto, ShipmentPageDto } from "../../common/dto";
 import { PricingService } from "../pricing/pricing.service";
 import { WebhooksService } from "../webhooks/webhooks.service";
+import { driverShipmentView } from "../../common/driver-shipment-view";
 import { evaluateGeofenceArrival } from "../../common/geo";
 import { RoutingService, RouteResult } from "../pricing/routing.service";
 
@@ -160,7 +161,7 @@ export class ShipmentsService {
       const assignment = await this.db.driverAssignment.findFirst({
         where: {
           shipmentId: id,
-          status: { in: ["PENDING", "ACCEPTED", "COMPLETED"] },
+          status: { in: ["PENDING", "ACCEPTED", ...(["DELIVERED", "DELIVERY_FAILED", "CANCELLED"].includes(shipment.status) ? ["COMPLETED" as const] : [])] },
           driver: { userId: actor.sub },
         },
       });
@@ -190,7 +191,7 @@ export class ShipmentsService {
       `;
       const coords = locations && locations.length > 0 ? locations[0] : null;
       if (coords) {
-        return {
+        const detail = {
           ...shipment,
           pickup: shipment.pickup
             ? { ...shipment.pickup, lat: coords.pickupLat, lng: coords.pickupLng }
@@ -199,9 +200,10 @@ export class ShipmentsService {
             ? { ...shipment.dropoff, lat: coords.dropoffLat, lng: coords.dropoffLng }
             : { lat: coords.dropoffLat, lng: coords.dropoffLng },
         };
+        return actor.role === "DRIVER" ? driverShipmentView(detail) : detail;
       }
     }
-    return shipment;
+    return actor.role === "DRIVER" ? driverShipmentView(shipment) : shipment;
   }
   async tracking(code: string) {
     const shipment = await this.db.shipment.findUnique({
@@ -240,25 +242,29 @@ export class ShipmentsService {
       const shipment = await tx.shipment.findUnique({ where: { id } });
       if (!shipment) throw new NotFoundException();
 
-      // Early idempotency: verify actor ownership and return immediately
+      // Idempotent retries still require action and resource authorization.
       if (shipment.status === toStatus) {
         if (actor.role === "SENDER") {
-          if (shipment.senderId !== actor.sub) throw new ForbiddenException();
+          if (shipment.senderId !== actor.sub || toStatus !== "CANCELLED") throw new ForbiddenException();
         } else if (actor.role === "DRIVER") {
+          if (toStatus === "CANCELLED") throw new ForbiddenException();
+          const allowed = ["ACCEPTED", ...(["DELIVERED", "DELIVERY_FAILED"].includes(toStatus) ? ["COMPLETED"] : [])];
           const assignment = await tx.driverAssignment.findFirst({
             where: {
               shipmentId: id,
+              status: { in: allowed as AssignmentStatus[] },
               driver: { userId: actor.sub },
             },
             include: { driver: true },
           });
-          if (!assignment || assignment.driver?.userId !== actor.sub) {
+          if (!assignment || !allowed.includes(assignment.status) || assignment.driver?.userId !== actor.sub) {
             throw new ForbiddenException();
           }
         } else if (actor.role !== "ADMIN") {
           throw new ForbiddenException();
         }
-        return { ...shipment, idempotent: true };
+        const result = actor.role === "DRIVER" ? driverShipmentView(shipment) : shipment;
+        return { ...result, idempotent: true };
       }
 
       const activeAssignment = await tx.driverAssignment.findFirst({
@@ -457,7 +463,7 @@ export class ShipmentsService {
         }
       }
 
-      return updated;
+      return actor.role === "DRIVER" ? driverShipmentView(updated) : updated;
     });
   }
 

@@ -189,7 +189,9 @@
       state.user = null;
       clearSession();
       renderAuth("login", "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
-      throw new Error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+      const expired = new Error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+      expired.status = 401;
+      throw expired;
     }
 
     const raw = await response.text();
@@ -213,9 +215,12 @@
   let activeDriverTripController = null;
   let activeDetailMapEngine = null;
   let liveTrackingTimer = null;
+  let activeLivePoller = null;
   let liveTrackingVisibilityHandler = null;
 
   function stopLiveTrackingTimer() {
+    activeLivePoller?.stop();
+    activeLivePoller = null;
     if (liveTrackingTimer) {
       clearInterval(liveTrackingTimer);
       liveTrackingTimer = null;
@@ -705,6 +710,7 @@
 
   // Auth Screens
   function renderAuth(mode = "login", notice = "") {
+    stopLiveTracking();
     state.authMode = mode;
     document.body.classList.remove("mode-mobile", "mode-desktop");
     document.body.classList.add(`mode-${state.deviceMode}`);
@@ -2361,7 +2367,7 @@
                   <p style="font-size:12px;color:var(--text-secondary);margin:0">Phân công lúc: ${fmtDate(task.assignedAt)}</p>
                   <div style="font-size:13px;background:var(--neutral-bg);padding:10px;border-radius:var(--radius-sm)">
                     <div>📍 <b>Điểm lấy:</b> ${esc(shipment.pickup?.line || "—")}, ${esc(shipment.pickup?.district || "")}</div>
-                    <div style="margin-top:4px">🏁 <b>Điểm giao:</b> ${esc(shipment.dropoff?.line || "—")}, ${esc(shipment.dropoff?.district || "")}</div>
+                    <div style="margin-top:4px">🏁 <b>Điểm giao:</b> ${shipment.dropoff ? `${esc(shipment.dropoff.line || "—")}, ${esc(shipment.dropoff.district || "")}` : "Hiển thị sau khi lấy hàng"}</div>
                   </div>
                   ${task.status === "PENDING" ? `
                     <div style="display:flex;gap:8px;margin-top:6px">
@@ -2485,7 +2491,27 @@
               const recenterBtn = target.querySelector("#btn-driver-recenter");
               if (recenterBtn) recenterBtn.style.display = "none";
 
-              // 4. Cập nhật tiêu đề & trạng thái chúc mừng hoàn thành
+              // 4. COMPLETE includes cancellation and failed delivery; do not show success for those.
+              if (status !== "DELIVERED") {
+                const terminalLabel = status === "CANCELLED" ? "Đơn đã bị hủy" : "Giao hàng thất bại";
+                if (targetTitleEl) targetTitleEl.textContent = terminalLabel;
+                if (topNameEl) topNameEl.textContent = terminalLabel;
+                if (topDistEl) topDistEl.textContent = "Đã kết thúc";
+                if (badgeEl) badgeEl.textContent = terminalLabel;
+                const completedCard = target.querySelector("#sheet-completed-card");
+                if (completedCard) completedCard.style.display = "none";
+                if (actionsEl && actionsEl.dataset.actionsKey !== `COMPLETE|${status}`) {
+                  actionsEl.dataset.actionsKey = `COMPLETE|${status}`;
+                  actionsEl.innerHTML = '<button class="btn btn-primary btn-block" id="btn-driver-terminal-back">Về danh sách nhiệm vụ</button>';
+                  actionsEl.querySelector("#btn-driver-terminal-back")?.addEventListener("click", async () => {
+                    activeDriverTripController?.destroy();
+                    activeDriverTripController = null;
+                    target.classList.remove("driver-cockpit-view-active");
+                    await renderTasks(target);
+                  });
+                }
+                return;
+              }
               if (targetTitleEl) {
                 targetTitleEl.innerHTML = `<span style="color:#059669;font-weight:800;display:flex;align-items:center;gap:6px"><span>🎉</span> Giao hàng hoàn tất!</span>`;
               }
@@ -2511,8 +2537,8 @@
                 const trackingCode = (shipment.trackingCode || activeTask.shipmentId || activeTask.id || "").slice(0, 8);
                 const pickupAddr = shipment.pickup?.formattedAddress || shipment.pickup?.street || shipment.pickupAddress || "Điểm lấy hàng A";
                 const dropoffAddr = shipment.dropoff?.formattedAddress || shipment.dropoff?.street || shipment.dropoffAddress || "Điểm giao hàng B";
-                const feeVal = shipment.fee || shipment.feeBreakdown?.total || 35000;
-                const feeStr = fmtMoney(feeVal);
+                const feeVal = shipment.fee ?? shipment.feeBreakdown?.fee ?? null;
+                const feeStr = feeVal == null ? "—" : fmtMoney(feeVal);
                 const completedTime = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
 
                 completedCard.innerHTML = `
@@ -2617,9 +2643,7 @@
                     <button class="btn btn-primary btn-block" id="btn-driver-arrival" ${arrival.eligible ? "" : "disabled"}>
                       ⚑ Đã đến điểm lấy hàng
                     </button>
-                    <button class="btn btn-danger btn-sm btn-block" id="btn-driver-cancel">
-                      ✕ Hủy nhận chuyến
-                    </button>
+                    <p class="text-secondary" style="font-size:12px;margin:0">Nếu có sự cố trước khi lấy hàng, liên hệ điều phối viên.</p>
                   `;
                 }
               } else if (phase === "AT_PICKUP") {
@@ -2633,9 +2657,7 @@
                     <button class="btn btn-primary btn-block" id="btn-driver-pickup">
                       📦 Xác nhận đã lấy hàng
                     </button>
-                    <button class="btn btn-danger btn-sm btn-block" id="btn-driver-cancel">
-                      ✕ Hủy nhận chuyến
-                    </button>
+                    <p class="text-secondary" style="font-size:12px;margin:0">Nếu có sự cố trước khi lấy hàng, liên hệ điều phối viên.</p>
                   `;
                 }
               } else if (phase === "TO_DROPOFF") {
@@ -2650,7 +2672,7 @@
                       ⚑ Đã đến điểm giao hàng
                     </button>
                     <button class="btn btn-danger btn-sm btn-block" id="btn-driver-failed">
-                      ✕ Hủy / Báo giao thất bại
+                      ✕ Báo giao thất bại
                     </button>
                   `;
                 }
@@ -2666,7 +2688,7 @@
                       ✓ Xác nhận giao thành công
                     </button>
                     <button class="btn btn-danger btn-sm btn-block" id="btn-driver-failed">
-                      ✕ Hủy / Báo giao thất bại
+                      ✕ Báo giao thất bại
                     </button>
                   `;
                 }
@@ -2710,25 +2732,6 @@
               } catch (err) {
                 showToast(err.message, "error");
                 btn.disabled = false;
-              }
-            });
-
-            actionsTarget?.querySelector("#btn-driver-cancel")?.addEventListener("click", async () => {
-              const reason = window.prompt("Nhập lý do hủy nhận chuyến:", "Tài xế báo bận / sự cố phương tiện");
-              if (reason === null) return;
-              const cleanReason = reason.trim() || "Tài xế báo bận / sự cố phương tiện";
-              try {
-                window.MoveFlowDemo?.stopMovementSimulation?.();
-                await activeDriverTripController.cancelTrip(cleanReason);
-                if (activeDriverTripController) {
-                  activeDriverTripController.destroy();
-                  activeDriverTripController = null;
-                }
-                showToast("Đã hủy nhận chuyến hàng thành công.", "warning");
-                target.classList.remove("driver-cockpit-view-active");
-                await renderTasks(target);
-              } catch (err) {
-                showToast(err.message, "error");
               }
             });
 
@@ -2810,14 +2813,14 @@
   async function renderShipmentDetails(target, id) {
     stopLiveTracking();
     const shipment = await get(`/shipments/${encodeURIComponent(id)}`);
+    if (!target.isConnected || state.view !== "details" || state.detail !== id) return;
     if (shipment?.id) rememberDriverShipmentId(shipment.id);
     const isDriver = state.user?.role === "DRIVER";
     const hasCoords = shipment.pickup?.lat != null && shipment.dropoff?.lat != null;
     const showMap = hasCoords && !isDriver;
     const isTerminal = ["DELIVERED", "DELIVERY_FAILED", "CANCELLED"].includes(shipment.status);
     const canCancel = (state.user.role === "SENDER" && shipment.status === "RECEIVED") ||
-                      (state.user.role === "ADMIN" && ["RECEIVED", "EN_ROUTE_PICKUP", "ARRIVED_PICKUP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "ARRIVED_DROPOFF"].includes(shipment.status)) ||
-                      (state.user.role === "DRIVER" && ["EN_ROUTE_PICKUP", "ARRIVED_PICKUP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "ARRIVED_DROPOFF"].includes(shipment.status));
+                      (state.user.role === "ADMIN" && ["RECEIVED", "EN_ROUTE_PICKUP", "ARRIVED_PICKUP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "ARRIVED_DROPOFF"].includes(shipment.status));
 
     const isDesktop = state.deviceMode === "desktop";
 
@@ -2877,7 +2880,7 @@
                 </div>
                 <div style="font-size:13px;background:var(--neutral-bg);padding:12px;border-radius:var(--radius-md)">
                   <strong style="color:var(--cyan)">🏁 Điểm giao hàng (B):</strong>
-                  <div style="margin-top:4px">${esc(shipment.dropoff?.line)}, ${esc(shipment.dropoff?.district)}, ${esc(shipment.dropoff?.city)}</div>
+                  <div style="margin-top:4px">${shipment.dropoff ? `${esc(shipment.dropoff.line)}, ${esc(shipment.dropoff.district)}, ${esc(shipment.dropoff.city)}` : "Hiển thị sau khi lấy hàng"}</div>
                 </div>
               </div>
             </div>
@@ -2910,7 +2913,7 @@
                 </div>
                 <div style="font-size:13px;background:var(--neutral-bg);padding:12px;border-radius:var(--radius-md)">
                   <strong style="color:var(--cyan)">🏁 Điểm giao hàng (B):</strong>
-                  <div style="margin-top:4px">${esc(shipment.dropoff?.line)}, ${esc(shipment.dropoff?.district)}, ${esc(shipment.dropoff?.city)}</div>
+                  <div style="margin-top:4px">${shipment.dropoff ? `${esc(shipment.dropoff.line)}, ${esc(shipment.dropoff.district)}, ${esc(shipment.dropoff.city)}` : "Hiển thị sau khi lấy hàng"}</div>
                 </div>
               </div>
             ` : ""}
@@ -2988,9 +2991,11 @@
         const { MapEngine } = await import("./map/map-engine.js");
         const mapEl = target.querySelector("#shipment-detail-map");
         if (mapEl) {
-          activeDetailMapEngine = new MapEngine({ container: mapEl });
-          await activeDetailMapEngine.ready();
-          activeDetailMapEngine.setEndpoints({
+          const detailEngine = new MapEngine({ container: mapEl });
+          activeDetailMapEngine = detailEngine;
+          await detailEngine.ready();
+          if (!mapEl.isConnected || activeDetailMapEngine !== detailEngine) return;
+          detailEngine.setEndpoints({
             pickup: { lat: shipment.pickup.lat, lng: shipment.pickup.lng },
             dropoff: { lat: shipment.dropoff.lat, lng: shipment.dropoff.lng }
           });
@@ -2999,46 +3004,57 @@
           } else if (typeof window !== "undefined" && window.MoveFlowDemo?.fetchMockOsrmRoute) {
             try {
               const geo = await window.MoveFlowDemo.fetchMockOsrmRoute(shipment.pickup, shipment.dropoff);
-              if (geo) activeDetailMapEngine.setRoute(geo);
+              if (geo && mapEl.isConnected && activeDetailMapEngine === detailEngine) detailEngine.setRoute(geo);
             } catch {}
           }
-          activeDetailMapEngine.fitRelevantPoints();
-          try { activeDetailMapEngine.map?.resize(); } catch {}
+          if (!mapEl.isConnected || activeDetailMapEngine !== detailEngine) return;
+          detailEngine.fitRelevantPoints();
+          try { detailEngine.map?.resize(); } catch {}
 
           const statusNote = target.querySelector("#live-driver-status");
-          const pollLive = async () => {
-            if (document.visibilityState !== "visible") return;
-            try {
-              const shipmentUuid = shipment.id || id;
-              const live = await get(`/shipments/${encodeURIComponent(shipmentUuid)}/live`);
-              if (live.driver && activeDetailMapEngine) {
-                activeDetailMapEngine.setDriverLocation(live.driver);
-                activeDetailMapEngine.fitRelevantPoints();
-                if (statusNote) {
-                  statusNote.textContent = `Tài xế đang di chuyển • Cập nhật lúc ${fmtDate(live.driver.capturedAt)}`;
+          const { createLivePoller } = await import("./map/live-poller.js");
+          const engine = detailEngine;
+          if (!mapEl.isConnected || activeDetailMapEngine !== engine) return;
+          const shipmentUuid = shipment.id || id;
+          if (!isTerminal && engine && mapEl.isConnected) {
+            const poller = createLivePoller({
+              load: () => get(`/shipments/${encodeURIComponent(shipmentUuid)}/live`),
+              visible: () => document.visibilityState === "visible" && mapEl.isConnected && activeDetailMapEngine === engine,
+              onUpdate: live => {
+                engine.setDriverLocation(live.driver || null);
+                if (live.driver) engine.fitRelevantPoints();
+                if (statusNote) statusNote.textContent = live.driver
+                  ? `Tài xế đang di chuyển • Cập nhật lúc ${fmtDate(live.driver.capturedAt)}`
+                  : "Chờ tài xế kết nối định vị trực tiếp...";
+              },
+              onError: (_error, lastDriver) => {
+                if (statusNote) statusNote.textContent = lastDriver
+                  ? `Mất kết nối • Vị trí cuối lúc ${fmtDate(lastDriver.capturedAt)} • Đang thử lại`
+                  : "Không thể cập nhật vị trí • Chưa có dữ liệu • Đang thử lại";
+              },
+              onDenied: error => {
+                stopLiveTracking();
+                if (mapEl.isConnected) {
+                  target.textContent = error.status === 401
+                    ? "Phiên đăng nhập hết hạn. Vui lòng đăng nhập lại."
+                    : "Không còn quyền truy cập đơn hàng.";
                 }
-              } else if (["DELIVERED", "DELIVERY_FAILED", "CANCELLED"].includes(live.status)) {
+              },
+              onTerminal: live => {
+                engine.setDriverLocation(null);
                 stopLiveTrackingTimer();
-                if (statusNote) {
-                  statusNote.textContent = live.status === "DELIVERED"
-                    ? "Đơn hàng đã giao thành công."
-                    : live.status === "DELIVERY_FAILED"
-                      ? "Đơn hàng giao thất bại."
-                      : "Đơn hàng đã bị hủy.";
-                }
-              } else {
-                if (statusNote) statusNote.textContent = "Chờ tài xế kết nối định vị trực tiếp...";
+                if (statusNote) statusNote.textContent = live.status === "DELIVERED"
+                  ? "Đơn hàng đã giao thành công."
+                  : live.status === "DELIVERY_FAILED" ? "Đơn hàng giao thất bại." : "Đơn hàng đã bị hủy.";
               }
-            } catch { /* ignored */ }
-          };
-
-          if (!isTerminal) {
-            await pollLive();
+            });
+            activeLivePoller = poller;
+            const pollLive = () => poller.poll();
+            // Install timer before the first request; terminal/denied can stop it.
             liveTrackingTimer = setInterval(pollLive, 10000);
-            liveTrackingVisibilityHandler = () => {
-              if (document.visibilityState === "visible") pollLive();
-            };
+            liveTrackingVisibilityHandler = () => { if (document.visibilityState === "visible") pollLive(); };
             document.addEventListener("visibilitychange", liveTrackingVisibilityHandler);
+            await pollLive();
           } else {
             // Đơn đã kết thúc hành trình (giao xong hoặc thất bại):
             // Dừng polling GPS nhưng TUYỆT ĐỐI GIỮ NGUYÊN bản đồ, lộ trình và điểm đến

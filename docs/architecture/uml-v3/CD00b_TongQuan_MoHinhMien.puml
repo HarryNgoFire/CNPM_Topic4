@@ -1,0 +1,203 @@
+@startuml CD00b_TongQuan_MoHinhMien
+!include _style.iuml
+skinparam classAttributeIconSize 0
+skinparam nodesep 50
+skinparam ranksep 70
+hide empty methods
+title Class Diagram tổng — Mô hình miền MoveFlow (13 thực thể)
+
+package "Tài khoản" #F3F8FD {
+  class User {
+    id: UUID
+    email: String {unique}
+    name: String
+    passwordHash: String
+    role: Role
+    active: Boolean
+    emailVerified: Boolean
+    createdAt: DateTime
+  }
+  class RefreshSession {
+    id: UUID
+    tokenHash: String {unique}
+    expiresAt: DateTime
+    revokedAt: DateTime [0..1]
+  }
+  class EmailVerificationCode {
+    id: UUID
+    codeHash: String
+    expiresAt: DateTime
+    attempts: Integer
+    consumedAt: DateTime [0..1]
+    createdAt: DateTime
+  }
+}
+
+package "Đơn hàng" #FFF9EE {
+  class Shipment {
+    id: UUID
+    trackingCode: String[16] {unique}
+    status: ShipmentStatus
+    serviceType: ServiceType
+    fee: Decimal {readOnly}
+    feeBreakdown: JSON {readOnly}
+    reason: String [0..1]
+    createdAt: DateTime
+    updatedAt: DateTime
+  }
+  class Parcel {
+    weightKg: Decimal
+    lengthCm: Decimal
+    widthCm: Decimal
+    heightCm: Decimal
+  }
+  class Address {
+    line: String
+    ward: String
+    district: String
+    city: String
+    {field} location: Point(4326)
+  }
+  class ShipmentStatusHistory <<append-only>> {
+    fromStatus: ShipmentStatus [0..1]
+    toStatus: ShipmentStatus
+    reason: String [0..1]
+    occurredAt: DateTime
+  }
+}
+
+package "Điều phối" #EEF7EE {
+  class Driver {
+    id: UUID
+    vehicleType: String
+    status: DriverStatus
+    {field} currentLocation: Point(4326) [0..1]
+    lastLocationAt: DateTime [0..1]
+    locationAccuracyM: Double [0..1]
+    locationCapturedAt: DateTime [0..1]
+  }
+  class DriverAssignment {
+    id: UUID
+    status: AssignmentStatus
+    assignedAt: DateTime
+    expiresAt: DateTime
+    respondedAt: DateTime [0..1]
+  }
+}
+
+package "Giá cước" #FDF3EE {
+  class PricingRule {
+    version: Integer {unique}
+    baseFee: Decimal
+    ratePerKm: Decimal
+    freeWeightThreshold: Decimal
+    ratePerExtraKg: Decimal
+    standardMultiplier: Decimal
+    expressMultiplier: Decimal
+    effectiveFrom: DateTime
+    active: Boolean
+  }
+}
+
+package "Webhook" #F6F1FA {
+  class WebhookSubscription {
+    url: String
+    secret: String
+    active: Boolean
+  }
+  class WebhookEvent {
+    id: UUID
+    eventType: String
+    payload: JSON
+    createdAt: DateTime
+  }
+  class WebhookDelivery {
+    status: DeliveryStatus
+    attempts: Integer
+    nextAttemptAt: DateTime
+    lockedUntil: DateTime [0..1]
+    lastError: String [0..1]
+    deliveredAt: DateTime [0..1]
+  }
+}
+
+package "Kiểu liệt kê" {
+  enum Role {
+    SENDER
+    DRIVER
+    DISPATCHER
+    ADMIN
+    SYSTEM
+  }
+  enum ShipmentStatus {
+    RECEIVED
+    EN_ROUTE_PICKUP
+    ARRIVED_PICKUP
+    IN_TRANSIT
+    OUT_FOR_DELIVERY
+    ARRIVED_DROPOFF
+    DELIVERED
+    CANCELLED
+    DELIVERY_FAILED
+  }
+  enum DriverStatus {
+    OFFLINE
+    AVAILABLE
+    BUSY
+  }
+  enum AssignmentStatus {
+    PENDING
+    ACCEPTED
+    REJECTED
+    EXPIRED
+    COMPLETED
+  }
+  enum ServiceType {
+    STANDARD
+    EXPRESS
+  }
+  enum DeliveryStatus {
+    PENDING
+    DELIVERED
+    FAILED
+  }
+}
+
+User "1" -- "0..*" RefreshSession : có phiên >
+User "1" *-- "0..*" EmailVerificationCode : mã OTP >
+User "1" -- "0..1" Driver : hồ sơ tài xế >
+User "1" -- "0..*" Shipment : gửi (sender) >
+User "1" -- "0..*" ShipmentStatusHistory : thực hiện (changedBy) >
+
+Shipment "0..*" --> "1" Address : pickup
+Shipment "0..*" --> "1" Address : dropoff
+Shipment "1" -- "0..1" Parcel : có >
+Shipment "1" -- "0..*" ShipmentStatusHistory : lịch sử >
+Shipment "1" -- "0..*" DriverAssignment : lời mời >
+Driver "1" -- "0..*" DriverAssignment : nhận >
+Shipment "1" -- "0..*" WebhookEvent : phát sinh >
+Shipment ..> PricingRule : feeBreakdown ghi ruleId, ruleVersion
+
+WebhookEvent "1" -- "0..*" WebhookDelivery : gửi tới >
+WebhookSubscription "1" -- "0..*" WebhookDelivery : nhận >
+
+note bottom of Parcel
+  Schema: 0..1 (shipmentId unique). Nghiệp vụ UC-11
+  luôn tạo kèm đúng 1 kiện trong cùng transaction.
+end note
+note bottom of ShipmentStatusHistory
+  Schema: 0..* ; nghiệp vụ tạo đơn luôn ghi dòng
+  RECEIVED. Trigger chặn UPDATE / DELETE.
+end note
+note top of ShipmentStatus
+  IN_TRANSIT: trạng thái tương thích cũ,
+  không phải bước bắt buộc của luồng hai chặng.
+end note
+note bottom of EmailVerificationCode
+  Composition: FK onDelete Cascade theo User.
+end note
+note bottom of DriverAssignment
+  Mỗi Shipment và mỗi Driver có tối đa
+  1 lời mời PENDING/ACCEPTED (partial unique index)
+end note
+@enduml

@@ -1,0 +1,153 @@
+@startuml CD03_DieuPhoi_NhanTuChoi
+!include _style.iuml
+skinparam classAttributeIconSize 0
+skinparam nodesep 40
+skinparam ranksep 50
+hide empty members
+title Class Diagram chi tiết 3 — Điều phối tài xế (UC-18; UC-17, 19, 22, TS-02)\n(class và method mà SD03 gọi; chữ ký theo CD00a)
+
+package "GUI / Presentation — Controllers & Guard" #F3F8FD {
+  class DispatchController {
+    - service: DispatchService
+    + queue()
+    + drivers()
+    + assign(id, dto: AssignDto)
+    + respond(id, dto: RespondDto, actor: Actor)
+  }
+  class DriversController {
+    - service: DispatchService
+    + tasks(actor: Actor)
+  }
+}
+
+package "BUS / Business — Services" #FFF9EE {
+  class DispatchService {
+    - db: PrismaService
+    - events: WebhooksService
+    - running: boolean
+    + queue()
+    + drivers()
+    + assign(shipmentId: string, preferredDriverId?: string)
+    + tasks(actor: Actor)
+    + driverFor(actor: Actor): Promise<Driver>
+    + respond(id: string, action: ACCEPT | REJECT, actor: Actor)
+    + tick(): Promise<void> «@Interval 10s»
+    + expireOne(id: string): Promise<void>
+  }
+  class WebhooksService {
+    - db: PrismaService
+    + record(tx: TransactionClient, shipment, fromStatus, toStatus): Promise<void>
+  }
+}
+
+package "DAL / Data access — Prisma" #EEF7EE {
+  class PrismaService {
+    + shipment: ModelDelegate<Shipment>
+    + shipmentStatusHistory: ModelDelegate<ShipmentStatusHistory>
+    + driver: ModelDelegate<Driver>
+    + driverAssignment: ModelDelegate<DriverAssignment>
+    + $transaction(fn: (tx: TransactionClient) => T): Promise<T>
+    + $queryRaw(sql): Promise<rows>
+  }
+ interface ModelDelegate <<Prisma generated>> {
+    + findUnique(args)
+    + findUniqueOrThrow(args)
+    + findFirst(args)
+    + findMany(args)
+    + create(args)
+    + update(args)
+    + updateMany(args)
+  }
+}
+
+package "DTO (common/dto.ts)" #FDFDF3 {
+  class AssignDto {
+    driverId?: string
+  }
+  class RespondDto {
+    action: ACCEPT | REJECT
+  }
+}
+
+package "Thực thể (mô hình miền, CD00b)" as ENT #FDFDFD {
+  class Shipment {
+    id: UUID
+    trackingCode: String[16] {unique}
+    status: ShipmentStatus
+    serviceType: ServiceType
+    fee: Decimal {readOnly}
+    feeBreakdown: JSON {readOnly}
+    reason: String [0..1]
+    createdAt: DateTime
+    updatedAt: DateTime
+  }
+  class Driver {
+    id: UUID
+    vehicleType: String
+    status: DriverStatus
+    {field} currentLocation: Point(4326) [0..1]
+    lastLocationAt: DateTime [0..1]
+    locationAccuracyM: Double [0..1]
+    locationCapturedAt: DateTime [0..1]
+  }
+  class DriverAssignment {
+    id: UUID
+    status: AssignmentStatus
+    assignedAt: DateTime
+    expiresAt: DateTime
+    respondedAt: DateTime [0..1]
+  }
+  class ShipmentStatusHistory <<append-only>> {
+    fromStatus: ShipmentStatus [0..1]
+    toStatus: ShipmentStatus
+    reason: String [0..1]
+    occurredAt: DateTime
+  }
+  class Address {
+    line: String
+    ward: String
+    district: String
+    city: String
+    {field} location: Point(4326)
+  }
+  enum AssignmentStatus {
+    PENDING
+    ACCEPTED
+    REJECTED
+    EXPIRED
+    COMPLETED
+  }
+  enum DriverStatus {
+    OFFLINE
+    AVAILABLE
+    BUSY
+  }
+  enum ServiceType {
+    STANDARD
+    EXPRESS
+  }
+  enum ShipmentStatus {
+    RECEIVED
+    EN_ROUTE_PICKUP
+    ARRIVED_PICKUP
+    IN_TRANSIT
+    OUT_FOR_DELIVERY
+    ARRIVED_DROPOFF
+    DELIVERED
+    CANCELLED
+    DELIVERY_FAILED
+  }
+}
+
+DispatchController --> DispatchService
+DispatchService --> PrismaService
+DispatchService --> WebhooksService
+DriversController --> DispatchService
+PrismaService ..> ModelDelegate
+PrismaService ..> ENT : delegate truy cập
+Shipment "0..*" --> "1" Address : pickup
+Shipment "0..*" --> "1" Address : dropoff
+Shipment "1" -- "0..*" ShipmentStatusHistory : lịch sử >
+Shipment "1" -- "0..*" DriverAssignment : lời mời >
+Driver "1" -- "0..*" DriverAssignment : nhận >
+@enduml

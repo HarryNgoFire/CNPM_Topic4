@@ -1,0 +1,122 @@
+@startuml CD01_DangKy_XacMinhOTP
+!include _style.iuml
+skinparam classAttributeIconSize 0
+skinparam nodesep 40
+skinparam ranksep 50
+hide empty members
+title Class Diagram chi tiết 1 — Xác thực: đăng ký, OTP, gửi lại mã, đăng nhập (UC-02; UC-01, 03, 04)\n(class và method mà SD01 gọi; chữ ký theo CD00a)
+
+package "GUI / Presentation — Controllers & Guard" #F3F8FD {
+  class AuthController {
+    - service: AuthService
+    + register(dto: RegisterDto)
+    + resend(dto: ResendVerificationDto)
+    + verifyEmail(dto: VerifyEmailDto)
+    + login(dto: LoginDto)
+  }
+}
+
+package "BUS / Business — Services" #FFF9EE {
+  class AuthService {
+    - db: PrismaService
+    - jwt: JwtService
+    - emailDelivery: EmailDeliveryService
+    + register(input: RegisterDto)
+    - {static} normaliseEmail(email: string): string «module fn»
+    - createAndSendCode(user): Promise<void>
+    - otpHash(email: string, code: string): string
+    + resendVerification(email: string)
+    + verifyEmail(email: string, code: string)
+    + login(input: LoginDto)
+    - {static} tokenHash(token: string): string «module fn»
+  }
+  class EmailDeliveryService {
+    + sendVerificationCode(to: string, name: string, code: string): Promise<void>
+  }
+}
+
+package "DAL / Data access — Prisma" #EEF7EE {
+  class PrismaService {
+    + user: ModelDelegate<User>
+    + refreshSession: ModelDelegate<RefreshSession>
+    + emailVerificationCode: ModelDelegate<EmailVerificationCode>
+    + $transaction(fn: (tx: TransactionClient) => T): Promise<T>
+  }
+ interface ModelDelegate <<Prisma generated>> {
+    + findUnique(args)
+    + findFirst(args)
+    + create(args)
+    + update(args)
+    + updateMany(args)
+    + delete(args)
+  }
+}
+
+package "Hệ thống ngoài (HTTP / SMTP)" #F6F1FA {
+ interface SmtpTransport <<external: nodemailer>> {
+    + sendMail(message)
+  }
+}
+
+package "DTO (common/dto.ts)" #FDFDF3 {
+  class LoginDto {
+    email: string
+    password: string
+  }
+  class RegisterDto {
+    email: string
+    name: string
+    password: string
+  }
+  class ResendVerificationDto {
+    email: string
+  }
+  class VerifyEmailDto {
+    email: string
+    code: string
+  }
+}
+
+package "Thực thể (mô hình miền, CD00b)" as ENT #FDFDFD {
+  class User {
+    id: UUID
+    email: String {unique}
+    name: String
+    passwordHash: String
+    role: Role
+    active: Boolean
+    emailVerified: Boolean
+    createdAt: DateTime
+  }
+  class EmailVerificationCode {
+    id: UUID
+    codeHash: String
+    expiresAt: DateTime
+    attempts: Integer
+    consumedAt: DateTime [0..1]
+    createdAt: DateTime
+  }
+  class RefreshSession {
+    id: UUID
+    tokenHash: String {unique}
+    expiresAt: DateTime
+    revokedAt: DateTime [0..1]
+  }
+  enum Role {
+    SENDER
+    DRIVER
+    DISPATCHER
+    ADMIN
+    SYSTEM
+  }
+}
+
+AuthController --> AuthService
+AuthService --> EmailDeliveryService
+AuthService --> PrismaService
+EmailDeliveryService ..> SmtpTransport
+PrismaService ..> ModelDelegate
+PrismaService ..> ENT : delegate truy cập
+User "1" -- "0..*" RefreshSession : có phiên >
+User "1" *-- "0..*" EmailVerificationCode : mã OTP >
+@enduml

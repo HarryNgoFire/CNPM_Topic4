@@ -1,0 +1,178 @@
+@startuml CD04_LayHang_GiaoHang_ThatBai
+!include _style.iuml
+skinparam classAttributeIconSize 0
+skinparam nodesep 40
+skinparam ranksep 50
+hide empty members
+title Class Diagram chi tiết 4 — Lấy hàng và giao hàng (UC-26; UC-21, 23, 24, 25, 27, 28)\n(class và method mà SD04 gọi; chữ ký theo CD00a)
+
+package "GUI / Presentation — Controllers & Guard" #F3F8FD {
+  class DriversController {
+    - service: DispatchService
+    + location(actor: Actor, dto: DriverLocationDto)
+  }
+  class ShipmentsController {
+    - service: ShipmentsService
+    - dispatch: DispatchService
+    + navigation(id, actor: Actor)
+    + transition(id, dto: TransitionDto, actor: Actor)
+  }
+}
+
+package "BUS / Business — Services" #FFF9EE {
+  class DispatchService {
+    - db: PrismaService
+    - events: WebhooksService
+    - running: boolean
+    + location(actor: Actor, input: DriverLocationDto): Promise<LocationUpdateResult>
+    + driverFor(actor: Actor): Promise<Driver>
+  }
+ class GeoUtils <<module fn: common/geo.ts>> {
+    + {static} evaluateDriverGps(input): GpsEvaluationResult
+    + {static} evaluateGeofenceArrival(input): GeofenceArrivalResult
+  }
+  class ShipmentsService {
+    - db: PrismaService
+    - pricing: PricingService
+    - events: WebhooksService
+    - routing: RoutingService
+    + navigation(id: string, actor: Actor): Promise<NavigationResponse>
+    + transition(id: string, input: TransitionDto, actor: Actor): Promise<Shipment>
+    + {static} canTransition(current, next): boolean «module fn»
+  }
+  class RoutingService {
+    + getRoute(points: PointDto[]): Promise<RouteResult>
+  }
+  class WebhooksService {
+    - db: PrismaService
+    + record(tx: TransactionClient, shipment, fromStatus, toStatus): Promise<void>
+  }
+}
+
+package "DAL / Data access — Prisma" #EEF7EE {
+  class PrismaService {
+    + shipment: ModelDelegate<Shipment>
+    + shipmentStatusHistory: ModelDelegate<ShipmentStatusHistory>
+    + driver: ModelDelegate<Driver>
+    + driverAssignment: ModelDelegate<DriverAssignment>
+    + $transaction(fn: (tx: TransactionClient) => T): Promise<T>
+    + $queryRaw(sql): Promise<rows>
+    + $executeRaw(sql): Promise<number>
+  }
+ interface ModelDelegate <<Prisma generated>> {
+    + findUnique(args)
+    + findFirst(args)
+    + create(args)
+    + update(args)
+  }
+}
+
+package "Hệ thống ngoài (HTTP / SMTP)" #F6F1FA {
+ interface OsrmApi <<external: HTTP>> {
+    + route(coordinates): Route
+  }
+}
+
+package "DTO (common/dto.ts)" #FDFDF3 {
+  class DriverLocationDto {
+    accuracyM: number
+    capturedAt: string
+  }
+  class PointDto {
+    lat: number
+    lng: number
+  }
+  class TransitionDto {
+    toStatus: ShipmentStatus
+    reason?: string
+  }
+}
+
+package "Thực thể (mô hình miền, CD00b)" as ENT #FDFDFD {
+  class Shipment {
+    id: UUID
+    trackingCode: String[16] {unique}
+    status: ShipmentStatus
+    serviceType: ServiceType
+    fee: Decimal {readOnly}
+    feeBreakdown: JSON {readOnly}
+    reason: String [0..1]
+    createdAt: DateTime
+    updatedAt: DateTime
+  }
+  class DriverAssignment {
+    id: UUID
+    status: AssignmentStatus
+    assignedAt: DateTime
+    expiresAt: DateTime
+    respondedAt: DateTime [0..1]
+  }
+  class ShipmentStatusHistory <<append-only>> {
+    fromStatus: ShipmentStatus [0..1]
+    toStatus: ShipmentStatus
+    reason: String [0..1]
+    occurredAt: DateTime
+  }
+  class Driver {
+    id: UUID
+    vehicleType: String
+    status: DriverStatus
+    {field} currentLocation: Point(4326) [0..1]
+    lastLocationAt: DateTime [0..1]
+    locationAccuracyM: Double [0..1]
+    locationCapturedAt: DateTime [0..1]
+  }
+  class Address {
+    line: String
+    ward: String
+    district: String
+    city: String
+    {field} location: Point(4326)
+  }
+  enum AssignmentStatus {
+    PENDING
+    ACCEPTED
+    REJECTED
+    EXPIRED
+    COMPLETED
+  }
+  enum DriverStatus {
+    OFFLINE
+    AVAILABLE
+    BUSY
+  }
+  enum ServiceType {
+    STANDARD
+    EXPRESS
+  }
+  enum ShipmentStatus {
+    RECEIVED
+    EN_ROUTE_PICKUP
+    ARRIVED_PICKUP
+    IN_TRANSIT
+    OUT_FOR_DELIVERY
+    ARRIVED_DROPOFF
+    DELIVERED
+    CANCELLED
+    DELIVERY_FAILED
+  }
+}
+
+DispatchService ..> GeoUtils
+DispatchService --> PrismaService
+DriversController --> DispatchService
+RoutingService ..> OsrmApi
+ShipmentsController --> ShipmentsService
+ShipmentsService ..> GeoUtils
+ShipmentsService --> PrismaService
+ShipmentsService --> RoutingService
+ShipmentsService --> WebhooksService
+PrismaService ..> ModelDelegate
+PrismaService ..> ENT : delegate truy cập
+DriverLocationDto --|> PointDto
+Shipment "0..*" --> "1" Address : pickup
+Shipment "0..*" --> "1" Address : dropoff
+Shipment "1" -- "0..*" ShipmentStatusHistory : lịch sử >
+Shipment "1" -- "0..*" DriverAssignment : lời mời >
+Driver "1" -- "0..*" DriverAssignment : nhận >
+@enduml

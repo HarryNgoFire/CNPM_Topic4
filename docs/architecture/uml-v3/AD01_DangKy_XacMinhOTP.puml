@@ -1,0 +1,120 @@
+@startuml AD01_DangKy_XacMinhOTP
+!include _style.iuml
+title Activity Diagram 1 — Xác thực: đăng ký, xác minh OTP, gửi lại mã, đăng nhập\n(trọng tâm UC-02; liên quan UC-01, UC-03, UC-04)
+
+|Khách / người dùng chưa xác minh|
+start
+if (Chức năng?) then (Đăng ký — UC-01)
+  :Nhập họ tên, email, mật khẩu;
+  |Hệ thống MoveFlow|
+  if (Vượt giới hạn 4 lần / phút / IP?) then (Có)
+    :429 — tạm từ chối, không tạo tài khoản;
+    stop
+  endif
+  :Kiểm tra DTO, mật khẩu ≤ 72 byte;
+  if (Hợp lệ?) then (Không)
+    :400 — chỉ ra trường cần sửa;
+    stop
+  endif
+  :Chuẩn hóa email;
+  :Tạo User SENDER, emailVerified = false
+  (mật khẩu băm bcrypt);
+  if (Email đã tồn tại (unique)?) then (Có)
+    :409 — email đã được đăng ký;
+    stop
+  endif
+  :Vô hiệu các mã cũ chưa dùng,
+  tạo OTP 6 số (lưu HMAC, hạn 10 phút);
+  |SMTP|
+  :Gửi email chứa OTP;
+  |Hệ thống MoveFlow|
+  if (Gửi thành công?) then (Không)
+    :Xóa mã vừa tạo và tài khoản vừa tạo
+    (hiện trạng code; SRS: TBD-01);
+    :503 — không gửi được mã
+    (không báo gửi thành công);
+    stop
+  endif
+  :201 — chuyển màn hình xác minh;
+  |Khách / người dùng chưa xác minh|
+elseif () then (Gửi lại mã — UC-03)
+  :Nhập email, nhấn "Gửi lại mã";
+  |Hệ thống MoveFlow|
+  if (Vượt giới hạn 3 lần / phút / IP?) then (Có)
+    :429 — tạm từ chối;
+    stop
+  endif
+  if (Tài khoản tồn tại, chưa xác minh, đang hoạt động\nvà mã gần nhất đã cấp > 60 giây?) then (Không)
+    :Trả thông báo chung, không tạo mã
+    (không lộ email có tồn tại hay không);
+    stop
+  endif
+  :Vô hiệu mã cũ, tạo OTP mới (HMAC, 10 phút);
+  |SMTP|
+  :Gửi email chứa OTP mới;
+  |Hệ thống MoveFlow|
+  if (Gửi thành công?) then (Không)
+    :Xóa mã mới; trả lỗi 503
+    (không giả báo đã gửi);
+    stop
+  endif
+  :Trả thông báo chung;
+  |Khách / người dùng chưa xác minh|
+else (Xác minh — UC-02)
+endif
+
+|Khách / người dùng chưa xác minh|
+:Nhập email và OTP 6 số;
+|Hệ thống MoveFlow|
+if (Vượt giới hạn 6 lần / phút / IP?) then (Có)
+  :429 — tạm từ chối;
+  stop
+endif
+if (Tài khoản tồn tại, chưa xác minh, đang hoạt động?) then (Không)
+  :400 — mã không hợp lệ hoặc hết hạn;
+  stop
+endif
+:Tìm OTP mới nhất chưa tiêu thụ;
+if (Có OTP và chưa hết hạn?) then (Không)
+  :400 — mã không hợp lệ hoặc hết hạn
+  (hướng dẫn UC-03 gửi lại mã);
+  stop
+endif
+if (Đã sai ≥ 5 lần?) then (Có)
+  :429 — quá số lần sai,
+  yêu cầu xin mã mới (UC-03);
+  stop
+endif
+:So khớp HMAC (timing-safe);
+if (Mã đúng?) then (Không)
+  :Tăng attempts + 1;
+  :400 — mã không hợp lệ;
+  stop
+endif
+partition "Một transaction" {
+  :Tiêu thụ mã hiện tại và các mã còn lại;
+  :User.emailVerified = true;
+}
+:200 — xác minh thành công;
+
+|Khách / người dùng chưa xác minh|
+:Đăng nhập (UC-04): nhập email, mật khẩu;
+|Hệ thống MoveFlow|
+if (Vượt giới hạn 8 lần / phút / IP?) then (Có)
+  :429 — tạm từ chối, không cấp token;
+  stop
+endif
+if (Mật khẩu đúng, tài khoản hoạt động,\nvai trò khác SYSTEM?) then (Không)
+  :401 "Invalid credentials" — không cấp token;
+  stop
+endif
+if (Email đã xác minh?) then (Không)
+  :401 EMAIL_NOT_VERIFIED — không cấp token,
+  giao diện chuyển về màn nhập OTP;
+  stop
+endif
+:Lưu RefreshSession (hash SHA-256, 7 ngày);
+:Cấp access token 15 phút + refresh token;
+:Chuyển tới trang theo vai trò;
+stop
+@enduml

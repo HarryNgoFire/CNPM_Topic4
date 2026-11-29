@@ -1,0 +1,3 @@
+# Kế hoạch kiểm thử MoveFlow
+
+Phạm vi: 36 UC, FE/BE/DB/NFR, ưu tiên CR-01/02/03/10. Kiểm thử hộp đen EP/BVA từ SRS, hộp trắng nhánh state machine, AAA với mocked dependencies, tích hợp tăng dần DAL/PostGIS → BUS → HTTP → GUI. Unit test không kết nối DB hoặc gửi SMTP thật. Integration sử dụng DB tên `_test`, dọn dữ liệu theo fixture của suite; rollback chỉ được coi là chứng minh khi chạy trên DB thật. Kiểm tra hồi quy 52 frontend cũ và test backend cũ, thêm ca mới cho sai lệch. Điều kiện kết thúc: tất cả test bắt buộc PASS tại SHA chốt, không còn lỗi P0, coverage đạt ngưỡng CI thực tế, có log, PCL cập nhật Actual, UML/SRS khớp code. Hiện chưa đạt điều kiện kết thúc vì backend bị chặn; xem TEST_REPORT.md.

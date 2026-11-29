@@ -1,0 +1,204 @@
+@startuml ERD_MoveFlow
+!include _style.iuml
+hide circle
+hide methods
+skinparam linetype ortho
+skinparam nodesep 60
+skinparam ranksep 70
+skinparam ClassBackgroundColor #F7FAFD
+skinparam ClassHeaderBackgroundColor #DCEBFA
+title ERD tổng — Cơ sở dữ liệu MoveFlow (PostgreSQL + PostGIS, 13 bảng)
+
+entity "User" as User {
+  * id : uuid <<PK>>
+  --
+  * email : text <<UQ>>
+  * name : text
+  * passwordHash : text
+  * role : Role
+  * active : boolean
+  * emailVerified : boolean
+  * createdAt : timestamptz
+}
+
+entity "RefreshSession" as RefreshSession {
+  * id : uuid <<PK>>
+  --
+  * userId : uuid <<FK>>
+  * tokenHash : text <<UQ>>
+  * expiresAt : timestamptz
+  revokedAt : timestamptz
+}
+
+entity "EmailVerificationCode" as EVC {
+  * id : uuid <<PK>>
+  --
+  * userId : uuid <<FK>> (ON DELETE CASCADE)
+  * codeHash : text
+  * expiresAt : timestamptz
+  * attempts : int
+  consumedAt : timestamptz
+  * createdAt : timestamptz
+}
+
+entity "Driver" as Driver {
+  * id : uuid <<PK>>
+  --
+  * userId : uuid <<FK, UQ>>
+  * vehicleType : text
+  * status : DriverStatus
+  currentLocation : geography(Point,4326)
+  lastLocationAt : timestamptz
+  locationAccuracyM : double
+  locationCapturedAt : timestamptz
+}
+
+entity "Address" as Address {
+  * id : uuid <<PK>>
+  --
+  * line : text
+  * ward : text
+  * district : text
+  * city : text
+  * location : geography(Point,4326)
+}
+
+entity "Shipment" as Shipment {
+  * id : uuid <<PK>>
+  --
+  * trackingCode : varchar(16) <<UQ>>
+  * senderId : uuid <<FK>>
+  * pickupAddressId : uuid <<FK>>
+  * dropoffAddressId : uuid <<FK>>
+  * status : ShipmentStatus
+  * serviceType : ServiceType
+  * fee : decimal(12,2) CHECK ≥ 0
+  * feeBreakdown : jsonb
+  reason : text
+  * createdAt : timestamptz
+  * updatedAt : timestamptz
+}
+
+entity "Parcel" as Parcel {
+  * id : uuid <<PK>>
+  --
+  * shipmentId : uuid <<FK, UQ>>
+  * weightKg : decimal(6,2)
+  * lengthCm : decimal(6,2)
+  * widthCm : decimal(6,2)
+  * heightCm : decimal(6,2)
+}
+
+entity "DriverAssignment" as DA {
+  * id : uuid <<PK>>
+  --
+  * shipmentId : uuid <<FK>>
+  * driverId : uuid <<FK>>
+  * status : AssignmentStatus
+  * assignedAt : timestamptz
+  * expiresAt : timestamptz
+  respondedAt : timestamptz
+}
+
+entity "ShipmentStatusHistory" as SSH {
+  * id : uuid <<PK>>
+  --
+  * shipmentId : uuid <<FK>>
+  fromStatus : ShipmentStatus
+  * toStatus : ShipmentStatus
+  * changedBy : uuid <<FK>>
+  reason : text
+  * occurredAt : timestamptz
+}
+
+entity "PricingRule" as PR {
+  * id : uuid <<PK>>
+  --
+  * version : int <<UQ>>
+  * baseFee : decimal(12,2)
+  * ratePerKm : decimal(12,2)
+  * freeWeightThreshold : decimal(6,2)
+  * ratePerExtraKg : decimal(12,2)
+  * standardMultiplier : decimal(6,2)
+  * expressMultiplier : decimal(6,2)
+  * effectiveFrom : timestamptz
+  * active : boolean
+}
+
+entity "WebhookSubscription" as WS {
+  * id : uuid <<PK>>
+  --
+  * url : text
+  * secret : text
+  * active : boolean
+  * createdAt : timestamptz
+}
+
+entity "WebhookEvent" as WE {
+  * id : uuid <<PK>>
+  --
+  * shipmentId : uuid <<FK>>
+  * eventType : text
+  * payload : jsonb
+  * createdAt : timestamptz
+}
+
+entity "WebhookDelivery" as WD {
+  * id : uuid <<PK>>
+  --
+  * eventId : uuid <<FK>>
+  * subscriptionId : uuid <<FK>>
+  * status : DeliveryStatus
+  * attempts : int
+  * nextAttemptAt : timestamptz
+  lockedUntil : timestamptz
+  leaseToken : uuid
+  lastError : text
+  deliveredAt : timestamptz
+  --
+  UQ (eventId, subscriptionId)
+}
+
+User ||--o{ RefreshSession : có
+User ||--o{ EVC : nhận mã
+User ||--o| Driver : là tài xế
+User ||--o{ Shipment : gửi
+User ||--o{ SSH : thực hiện
+
+Address ||--o{ Shipment : điểm lấy
+Address ||--o{ Shipment : điểm giao
+Shipment ||--o| Parcel : có
+Shipment ||--o{ SSH : lịch sử
+Shipment ||--o{ DA : được mời
+Driver ||--o{ DA : nhận lời mời
+Shipment ||--o{ WE : phát sinh
+WE ||--o{ WD : gửi tới
+WS ||--o{ WD : nhận
+
+note right of DA
+  Partial unique index (migration driver_assignments):
+  one_active_assignment_per_shipment và
+  one_active_assignment_per_driver
+  WHERE status IN ('PENDING','ACCEPTED')
+end note
+note bottom of SSH
+  Append-only: trigger history_append_only chặn
+  UPDATE / DELETE (migration shipment_status_history).
+  Bội số vật lý 0..*; nghiệp vụ tạo đơn luôn ghi
+  dòng RECEIVED trong cùng transaction.
+end note
+note bottom of PR
+  Không có FK tới Shipment. Phí chốt lúc tạo đơn:
+  Shipment.fee + feeBreakdown (ruleId, ruleVersion...);
+  trigger shipment_fee_immutable chặn sửa phí,
+  phiên bản bảng giá mới không đổi phí đơn cũ.
+end note
+note right of Parcel
+  CHECK positive_parcel: kích thước, cân nặng > 0.
+  Bội số vật lý 0..1 (shipmentId UQ); nghiệp vụ
+  tạo đơn luôn tạo kèm 1 kiện hàng.
+end note
+note bottom of Address
+  location: geography(Point,4326) — WGS84 (PostGIS)
+end note
+@enduml

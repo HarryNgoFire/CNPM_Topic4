@@ -114,3 +114,10 @@ Xem [hướng dẫn bản đồ](docs/maps/operations.md). Mặc định ứng d
 - [Cấu hình OTP qua Gmail SMTP](docs/EMAIL_OTP_SETUP.md)
 - [ERD](docs/architecture/diagrams/erd.drawio) · [State machine](docs/architecture/diagrams/shipment-state-machine.drawio)
 - Các tài liệu `docs/m2`, `docs/m3`, `docs/m4` là ghi chú bàn giao/báo cáo của những snapshot trước, không thay thế hướng dẫn và trạng thái triển khai hiện tại.
+
+
+## Hồ sơ PCL và bản đối soát SRS
+
+- [Báo cáo đồ án](report.md), [PCL](docs/qa/PCL.md), [PCL CSV](docs/qa/PCL.csv), [RTM](docs/qa/TRACEABILITY_MATRIX.md), [kết quả](docs/qa/TEST_REPORT.md).
+- Bản sửa giữ nguyên dependency và migration; backend cần chạy lại sau npm ci. Frontend đã chạy 65/65 PASS trong môi trường biên tập; không coi đây là E2E.
+- [SRS repository](docs/SRS.md), [phụ đính IEEE](docs/reference/SRS_IEEE_ADDENDUM.md), [đối soát](docs/qa/SRS_CODE_RECONCILIATION.md). UML SVG v3 và TRACE gốc giữ nguyên làm baseline; source đã chỉnh trong `docs/architecture/uml-revised-puml/`, cần render lại.

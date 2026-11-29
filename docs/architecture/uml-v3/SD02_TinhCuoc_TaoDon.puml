@@ -1,0 +1,137 @@
+@startuml SD02_TinhCuoc_TaoDon
+!include _style.iuml
+autonumber
+title Sequence Diagram 2 — Tạo đơn giao nhận (trọng tâm UC-11; liên quan UC-09, UC-10)
+
+actor "Người gửi\n(Sender / Admin)" as U
+boundary "Web SPA" as W
+participant "NestJS pipeline\n(Throttler, SecurityGuard,\nValidationPipe)" as H <<framework>>
+control ":GeocodingController" as GC
+control ":GeocodingService" as GS
+participant ":NominatimApi" as NOM <<external>>
+control ":PricingController" as PC
+control ":ShipmentsController" as SC
+control ":ShipmentsService" as SS
+control ":PricingService" as PS
+control ":RoutingService" as RS
+participant ":OsrmApi" as OSRM <<external>>
+control ":WebhooksService" as WH
+control ":DispatchService" as DS
+database ":PrismaService" as P
+
+note over H : SecurityGuard kiểm tra token và role (SENDER | ADMIN)\ntrước khi gọi controller; lỗi → 401 / 403 (chi tiết ở SD05).
+
+== UC-09 Chọn địa chỉ và tọa độ ==
+U -> W : nhập địa chỉ (3–200 ký tự) / kéo ghim / GPS
+W -> H : GET /api/v1/geocoding/search hoặc /reverse
+H -> GC : search(query) / reverse(query)
+GC -> GS : search(q, limit = 5) / reverse(lat, lng)
+GS -> NOM : search(q) / reverse(lat, lng)
+alt Nominatim lỗi / chưa cấu hình
+  NOM --> GS : lỗi
+  GS --> GC : ServiceUnavailableException
+  GC --> H : lỗi
+  H --> W : 503 — không bịa gợi ý địa chỉ
+else có kết quả
+  NOM --> GS : kết quả
+  GS --> GC : GeocodedAddress[] (≤ 5)
+  GC --> H : kết quả
+  H --> W : 200
+  W --> U : cập nhật ghim và địa chỉ A / B
+end
+
+== UC-10 Xem báo giá ==
+U -> W : nhập kiện hàng, chọn dịch vụ, xem báo giá
+W -> H : POST /api/v1/pricing/quote (BookingDto)
+H -> PC : quote(dto)
+PC -> PS : quote(input)
+PS -> P : pricingRule.findFirst({active, effectiveFrom ≤ now}, version giảm dần)
+alt chưa có bảng giá
+  PS --> PC : ServiceUnavailableException
+  PC --> H : lỗi
+  H --> W : 503
+else có bảng giá
+  PS -> RS : getRoute([A, B])
+  RS -> RS : fetchWithRetry(endpoint, cacheKey)
+  RS -> OSRM : route(coordinates)
+  alt OSRM lỗi / quá thời gian / không có tuyến
+    OSRM --> RS : lỗi
+    RS --> PS : lỗi
+    PS --> PC : ServiceUnavailableException
+    PC --> H : lỗi
+    H --> W : 503 — không tính theo đường chim bay
+  else có tuyến
+    OSRM --> RS : distance, duration, geometry
+    RS -> RS : cacheRoute(key, result)
+    RS --> PS : RouteResult
+    PS -> PS : calculateFee(rule, km, kg, serviceType)
+    note right : làm tròn ROUND_HALF_UP đến đồng
+    PS --> PC : FeeBreakdown + route
+    PC --> H : kết quả
+    H --> W : 200
+    W --> U : hiển thị phí, cự ly, tuyến (chưa lưu gì)
+  end
+end
+
+== UC-11 Tạo đơn giao nhận ==
+U -> W : xác nhận "Tạo đơn"
+W -> H : POST /api/v1/shipments (BookingDto — không có fee)
+H -> SC : create(dto, actor)
+SC -> SS : create(input, actor)
+SS -> PS : quote(input)
+note right : tính lại phí như bước 17–27,\ngọi OSRM TRƯỚC khi mở transaction
+alt tính lại phí thất bại (thiếu bảng giá / OSRM lỗi)
+  PS --> SS : lỗi
+  SS --> SC : lỗi
+  SC --> H : lỗi
+  H --> W : 503 — không mở transaction, không tạo đơn
+else có FeeBreakdown
+  PS --> SS : FeeBreakdown (fee, ruleId, ruleVersion, km...)
+  loop tối đa 3 lần, dừng ngay khi COMMIT thành công
+    SS -> P : $transaction(fn)
+    activate P
+    SS -> SS : address(tx, pickupAddress)
+    SS -> P : tx.$executeRaw(INSERT Address … ST_MakePoint 4326)
+    SS -> SS : address(tx, dropoffAddress)
+    SS -> P : tx.$executeRaw(INSERT Address … ST_MakePoint 4326)
+    SS -> P : tx.shipment.create({trackingCode 16 hex, RECEIVED,\nfee, feeBreakdown, parcel: create})
+    SS -> P : tx.shipmentStatusHistory.create({null → RECEIVED})
+    SS -> WH : record(tx, shipment, null, RECEIVED)
+    WH -> P : tx.webhookEvent.create({payload})
+    WH -> P : tx.webhookSubscription.findMany({active: true})
+    WH -> P : tx.webhookDelivery.createMany(mỗi subscription)
+    note right of WH : outbox — HTTP gửi sau bởi\nWebhooksService.tick(), không gửi trong transaction
+    deactivate P
+    alt COMMIT thành công
+      P --> SS : shipment
+      note right of SS : thoát vòng lặp
+    else trùng trackingCode (P2002)
+      P --> SS : ROLLBACK toàn bộ (P2002)
+      note right of SS : sinh mã mới, thử lượt kế tiếp
+    else lỗi DB khác
+      P --> SS : ROLLBACK toàn bộ
+      SS --> SC : lỗi (không thử lại)
+      SC --> H : lỗi
+      H --> W : 5xx — không tạo đơn, không dữ liệu dở dang
+    end
+  end
+  alt hết 3 lượt vẫn trùng
+    SS --> SC : ConflictException
+    SC --> H : lỗi
+    H --> W : 409 — không tạo đơn
+  else đã lưu đơn
+    SS --> SC : shipment
+    SC -> DS : assign(shipmentId)
+    note right : TS-02, transaction riêng (chi tiết SD03);\nlỗi chỉ ghi log, không hủy đơn đã tạo
+    alt có tài xế phù hợp
+      DS --> SC : DriverAssignment PENDING
+    else không có tài xế / lỗi
+      DS --> SC : requiresDispatcher hoặc exception
+      note right of SC : logger.error("Assignment deferred …")
+    end
+    SC --> H : shipment
+    H --> W : 201 { id, trackingCode, status: RECEIVED, fee }
+    W --> U : hiển thị mã vận đơn
+  end
+end
+@enduml

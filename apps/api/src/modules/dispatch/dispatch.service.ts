@@ -12,6 +12,7 @@ import { PrismaService } from "../../database/prisma.service";
 import { Actor } from "../../common/security";
 import { DriverLocationDto } from "../../common/dto";
 import { WebhooksService } from "../webhooks/webhooks.service";
+import { driverShipmentView } from "../../common/driver-shipment-view";
 import { evaluateDriverGps } from "../../common/geo";
 
 export type LocationUpdateResult = {
@@ -50,7 +51,11 @@ export class DispatchService {
         const active = await tx.driverAssignment.findFirst({
           where: { shipmentId, status: { in: ["PENDING", "ACCEPTED"] } },
         });
-        if (active) return active;
+        if (active) {
+          if (preferredDriverId && active.driverId !== preferredDriverId)
+            throw new ConflictException("Shipment already assigned to another driver");
+          return active;
+        }
         const previous = await tx.driverAssignment.findMany({
           where: { shipmentId },
           select: { driverId: true },
@@ -203,7 +208,7 @@ export class DispatchService {
       },
       orderBy: { assignedAt: "asc" },
     });
-    return tasks;
+    return tasks.map((task) => ({ ...task, shipment: driverShipmentView(task.shipment) }));
   }
   async location(
     actor: Actor,

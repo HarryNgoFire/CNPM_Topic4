@@ -1,0 +1,177 @@
+@startuml SD03_DieuPhoi_NhanTuChoi
+!include _style.iuml
+autonumber
+title Sequence Diagram 3 — Điều phối tài xế (trọng tâm UC-18; liên quan UC-17, UC-19, UC-22, TS-02)
+
+actor "Dispatcher /\nAdmin" as D
+actor "Tài xế" as T
+boundary "Web SPA" as W
+participant "NestJS pipeline\n(Throttler, SecurityGuard)" as H <<framework>>
+control ":DispatchController" as DC
+control ":DriversController" as DRC
+control ":DispatchService" as DS
+control ":WebhooksService" as WH
+participant "Scheduler\n(@Interval 10 giây)" as SCH <<framework>>
+database ":PrismaService" as P
+
+note over H : SecurityGuard: /dispatch/* cho DISPATCHER | ADMIN;\n/drivers/me/* và /assignments/*/respond cho DRIVER.
+
+== UC-17 Xem hàng chờ và tài xế ==
+D -> W : mở "Hàng chờ điều phối"
+W -> H : GET /api/v1/dispatch/queue
+H -> DC : queue()
+DC -> DS : queue()
+DS -> P : shipment.findMany({RECEIVED, không có lời mời PENDING / ACCEPTED})
+P --> DS : shipments
+DS --> DC : shipments
+DC --> H : kết quả
+H --> W : 200
+W -> H : GET /api/v1/dispatch/drivers
+H -> DC : drivers()
+DC -> DS : drivers()
+DS -> P : driver.findMany(kèm user, trạng thái, vị trí)
+P --> DS : drivers
+DS --> DC : drivers
+DC --> H : kết quả
+H --> W : 200
+W --> D : hiển thị hàng chờ và tài xế
+
+== UC-18 Phân công / yêu cầu phân công lại ==
+D -> W : "Tự động gán gần nhất" hoặc chỉ định 1 tài xế
+W -> H : POST /api/v1/shipments/{id}/assign-driver (AssignDto { driverId? })
+H -> DC : assign(id, dto)
+DC -> DS : assign(shipmentId, preferredDriverId?)
+DS -> P : $transaction(fn)
+activate P
+DS -> P : tx.$queryRaw(SELECT Shipment FOR UPDATE)
+DS -> P : tx.shipment.findUnique({id})
+alt không tồn tại
+  DS --> DC : NotFoundException
+else không còn RECEIVED
+  DS --> DC : ConflictException
+else còn RECEIVED
+  DS -> P : tx.driverAssignment.findFirst({shipmentId, PENDING | ACCEPTED})
+  alt đã có lời mời hoạt động
+    DS --> DC : lời mời hiện có (không ghi đè)
+  else chưa có
+    DS -> P : tx.driverAssignment.findMany({shipmentId}) — các lượt đã mời
+    alt tự động và đã mời ≥ MAX_ASSIGNMENT_ATTEMPTS (mặc định 5)
+      DS --> DC : { requiresDispatcher, reason: MAX_ATTEMPTS }
+    else tiếp tục tìm tài xế
+      alt tự động (không có driverId)
+        DS -> P : tx.$queryRaw(AVAILABLE, user active, vị trí ≤ 300 giây,\nST_DWithin(A, 10 km), không có lời mời hoạt động,\nloại tài xế đã mời, ORDER BY khoảng cách LIMIT 1\nFOR UPDATE SKIP LOCKED)
+      else chỉ định (driverId)
+        DS -> P : tx.$queryRaw(d.id = driverId, AVAILABLE, user active,\nvị trí ≤ 300 giây, không có lời mời hoạt động\nFOR UPDATE SKIP LOCKED — không xét bán kính / số lượt)
+      end
+      alt không có tài xế hợp lệ
+        DS --> DC : { requiresDispatcher, reason: NO_AVAILABLE_DRIVER }
+      else có tài xế
+        DS -> P : tx.driverAssignment.create({PENDING, expiresAt: now + 300 giây})
+        alt vi phạm partial unique index (phân công đồng thời, P2002)
+          DS --> DC : ConflictException (ROLLBACK)
+        else
+          DS --> DC : DriverAssignment PENDING
+        end
+      end
+    end
+  end
+end
+deactivate P
+DC --> H : kết quả / lỗi
+H --> W : 200 / 404 / 409
+W --> D : hiển thị "đang chờ tài xế trả lời" hoặc lý do
+
+== UC-19 Xem công việc tài xế ==
+T -> W : mở danh sách công việc
+W -> H : GET /api/v1/drivers/me/tasks
+H -> DRC : tasks(actor)
+DRC -> DS : tasks(actor)
+DS -> DS : driverFor(actor)
+DS -> P : driver.findUnique({userId})
+DS -> P : driverAssignment.findMany({driverId, PENDING | ACCEPTED},\ninclude shipment + pickup + dropoff + parcel)
+P --> DS : assignments
+note right : response hiện kèm địa chỉ giao B —\ncần đối chiếu BE-23 / TBD-03
+DS --> DRC : tasks
+DRC --> H : kết quả
+H --> W : 200
+W --> T : hiển thị lời mời
+
+== UC-22 Nhận hoặc từ chối phân công ==
+T -> W : nhấn "Nhận" hoặc "Từ chối"
+W -> H : POST /api/v1/assignments/{id}/respond (RespondDto { action })
+H -> DC : respond(id, dto, actor)
+DC -> DS : respond(id, action, actor)
+DS -> P : driverAssignment.findUnique({id})
+alt không tồn tại
+  DS --> DC : NotFoundException
+else
+  DS -> P : $transaction(fn)
+  activate P
+  DS -> P : tx.$queryRaw(SELECT Shipment FOR UPDATE)
+  DS -> P : tx.driverAssignment.findUniqueOrThrow({id}, include driver)
+  alt không phải lời mời của tài xế
+    DS --> DC : ForbiddenException
+  else đã có cùng quyết định
+    DS --> DC : kết quả cũ (idempotent)
+  else không còn PENDING
+    DS --> DC : ConflictException
+  else đã quá hạn
+    DS -> P : tx.driverAssignment.update({id}, {EXPIRED})
+  else ACCEPT
+    DS -> P : tx.$queryRaw(SELECT Driver FOR UPDATE)
+    DS -> P : tx.driver.findUniqueOrThrow({id})
+    DS -> P : tx.shipment.findUniqueOrThrow({id})
+    alt tài xế không AVAILABLE / đơn không còn RECEIVED
+      DS --> DC : ConflictException (ROLLBACK)
+    else hợp lệ
+      DS -> P : tx.driver.update({id}, {BUSY})
+      DS -> P : tx.shipment.update({id}, {EN_ROUTE_PICKUP})
+      DS -> P : tx.shipmentStatusHistory.create({RECEIVED → EN_ROUTE_PICKUP})
+      DS -> WH : record(tx, shipment, RECEIVED, EN_ROUTE_PICKUP)
+      DS -> P : tx.driverAssignment.update({id}, {ACCEPTED})
+    end
+  else REJECT
+    DS -> P : tx.$queryRaw(SELECT Driver FOR UPDATE)
+    DS -> P : tx.driverAssignment.update({id}, {REJECTED})
+  end
+  deactivate P
+  note right of DS : COMMIT
+  opt lời mời vừa EXPIRED hoặc vừa REJECTED
+    DS -> DS : assign(shipmentId)
+    note right : SAU khi COMMIT, transaction riêng (TS-02):\nmời ứng viên kế tiếp hoặc giữ hàng chờ
+  end
+  alt vừa EXPIRED
+    DS --> DC : ConflictException("Assignment expired")
+  else ACCEPTED / REJECTED
+    DS --> DC : { assignment, idempotent: false }
+  end
+end
+DC --> H : kết quả / lỗi
+H --> W : 200 / 403 / 404 / 409
+W --> T : mở chuyến đang giao (ACCEPTED) hoặc cập nhật danh sách
+
+== TS-02 Tự động phân công và xử lý hết hạn (chạy nền) ==
+loop mỗi 10 giây
+  SCH -> DS : tick()
+  alt lượt trước còn đang chạy
+    DS --> SCH : bỏ qua lượt này
+  else
+    DS -> P : driverAssignment.findMany({PENDING, expiresAt ≤ now}, take 100)
+    loop mỗi lời mời quá hạn
+      DS -> DS : expireOne(id)
+      DS -> P : driverAssignment.findUnique({id})
+      DS -> P : $transaction(fn)
+      DS -> P : tx.$queryRaw(SELECT Shipment FOR UPDATE)
+      DS -> P : tx.driverAssignment.updateMany({id, PENDING, expiresAt ≤ now}, {EXPIRED})
+      opt đã đánh dấu EXPIRED (count > 0)
+        DS -> DS : assign(shipmentId)
+      end
+    end
+    DS -> P : $queryRaw(≤ 100 đơn RECEIVED không có lời mời hoạt động,\nsố lượt đã mời < MAX_ASSIGNMENT_ATTEMPTS)
+    loop mỗi đơn
+      DS -> DS : assign(shipmentId)
+    end
+  end
+end
+note over DS, P : Ngưỡng 5 lượt / 300 giây / 10 km / 300 giây là giá trị mặc định trong code,\nđọc từ biến môi trường MAX_ASSIGNMENT_ATTEMPTS, ASSIGNMENT_TIMEOUT_SECONDS,\nDISPATCH_RADIUS_M, MAX_LOCATION_AGE_SECONDS (SRS: TBD-05)
+@enduml

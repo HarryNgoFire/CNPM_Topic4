@@ -1,0 +1,232 @@
+@startuml CD02_TinhCuoc_TaoDon
+!include _style.iuml
+skinparam classAttributeIconSize 0
+skinparam nodesep 40
+skinparam ranksep 50
+hide empty members
+title Class Diagram chi tiết 2 — Tạo đơn giao nhận (UC-11; UC-09, 10)\n(class và method mà SD02 gọi; chữ ký theo CD00a)
+
+package "GUI / Presentation — Controllers & Guard" #F3F8FD {
+  class GeocodingController {
+    - service: GeocodingService
+    + search(query: GeocodingSearchDto): GeocodedAddress[]
+    + reverse(query: GeocodingReverseDto): GeocodedAddress
+  }
+  class PricingController {
+    - service: PricingService
+    + quote(dto: BookingDto)
+  }
+  class ShipmentsController {
+    - service: ShipmentsService
+    - dispatch: DispatchService
+    + create(dto: BookingDto, actor: Actor)
+  }
+}
+
+package "BUS / Business — Services" #FFF9EE {
+  class GeocodingService {
+    + search(q: string, limit: number): Promise<GeocodedAddress[]>
+    + reverse(lat: number, lng: number): Promise<GeocodedAddress>
+  }
+  class PricingService {
+    - db: PrismaService
+    - routing: RoutingService
+    + quote(input: BookingDto): Promise<FeeBreakdown>
+    + {static} calculateFee(rule, km, kg, serviceType): FeeCalculation «module fn»
+  }
+  class RoutingService {
+    + getRoute(points: PointDto[]): Promise<RouteResult>
+    - fetchWithRetry(endpoint: URL, cacheKey: string): Promise<RouteResult>
+    - cacheRoute(key: string, result: RouteResult): void
+  }
+  class ShipmentsService {
+    - db: PrismaService
+    - pricing: PricingService
+    - events: WebhooksService
+    - routing: RoutingService
+    + create(input: BookingDto, actor: Actor): Promise<Shipment>
+    - address(tx: TransactionClient, a: AddressDto): Promise<string>
+  }
+  class WebhooksService {
+    - db: PrismaService
+    + record(tx: TransactionClient, shipment, fromStatus, toStatus): Promise<void>
+  }
+  class DispatchService {
+    - db: PrismaService
+    - events: WebhooksService
+    - running: boolean
+    + assign(shipmentId: string, preferredDriverId?: string)
+  }
+}
+
+package "DAL / Data access — Prisma" #EEF7EE {
+  class PrismaService {
+    + shipment: ModelDelegate<Shipment>
+    + shipmentStatusHistory: ModelDelegate<ShipmentStatusHistory>
+    + pricingRule: ModelDelegate<PricingRule>
+    + webhookEvent: ModelDelegate<WebhookEvent>
+    + webhookDelivery: ModelDelegate<WebhookDelivery>
+    + webhookSubscription: ModelDelegate<WebhookSubscription>
+    + $transaction(fn: (tx: TransactionClient) => T): Promise<T>
+    + $executeRaw(sql): Promise<number>
+  }
+ interface ModelDelegate <<Prisma generated>> {
+    + findFirst(args)
+    + findMany(args)
+    + create(args)
+    + createMany(args)
+  }
+}
+
+package "Hệ thống ngoài (HTTP / SMTP)" #F6F1FA {
+ interface NominatimApi <<external: HTTP>> {
+    + search(q): Place[]
+    + reverse(lat, lng): Place
+  }
+ interface OsrmApi <<external: HTTP>> {
+    + route(coordinates): Route
+  }
+}
+
+package "DTO (common/dto.ts)" #FDFDF3 {
+  class AddressDto {
+    line: string
+    ward: string
+    district: string
+    city: string
+  }
+  class BookingDto {
+    pickupAddress: AddressDto
+    dropoffAddress: AddressDto
+    parcel: ParcelDto
+    serviceType: ServiceType
+  }
+  class GeocodingReverseDto {
+    lat: number
+    lng: number
+  }
+  class GeocodingSearchDto {
+    q: string
+    limit: number = 5
+  }
+  class PointDto {
+    lat: number
+    lng: number
+  }
+  class ParcelDto {
+    weightKg: number
+    lengthCm: number
+    widthCm: number
+    heightCm: number
+  }
+}
+
+package "Thực thể (mô hình miền, CD00b)" as ENT #FDFDFD {
+  class PricingRule {
+    version: Integer {unique}
+    baseFee: Decimal
+    ratePerKm: Decimal
+    freeWeightThreshold: Decimal
+    ratePerExtraKg: Decimal
+    standardMultiplier: Decimal
+    expressMultiplier: Decimal
+    effectiveFrom: DateTime
+    active: Boolean
+  }
+  class Shipment {
+    id: UUID
+    trackingCode: String[16] {unique}
+    status: ShipmentStatus
+    serviceType: ServiceType
+    fee: Decimal {readOnly}
+    feeBreakdown: JSON {readOnly}
+    reason: String [0..1]
+    createdAt: DateTime
+    updatedAt: DateTime
+  }
+  class ShipmentStatusHistory <<append-only>> {
+    fromStatus: ShipmentStatus [0..1]
+    toStatus: ShipmentStatus
+    reason: String [0..1]
+    occurredAt: DateTime
+  }
+  class WebhookEvent {
+    id: UUID
+    eventType: String
+    payload: JSON
+    createdAt: DateTime
+  }
+  class WebhookSubscription {
+    url: String
+    secret: String
+    active: Boolean
+  }
+  class WebhookDelivery {
+    status: DeliveryStatus
+    attempts: Integer
+    nextAttemptAt: DateTime
+    lockedUntil: DateTime [0..1]
+    lastError: String [0..1]
+    deliveredAt: DateTime [0..1]
+  }
+  class Address {
+    line: String
+    ward: String
+    district: String
+    city: String
+    {field} location: Point(4326)
+  }
+  class Parcel {
+    weightKg: Decimal
+    lengthCm: Decimal
+    widthCm: Decimal
+    heightCm: Decimal
+  }
+  enum DeliveryStatus {
+    PENDING
+    DELIVERED
+    FAILED
+  }
+  enum ServiceType {
+    STANDARD
+    EXPRESS
+  }
+  enum ShipmentStatus {
+    RECEIVED
+    EN_ROUTE_PICKUP
+    ARRIVED_PICKUP
+    IN_TRANSIT
+    OUT_FOR_DELIVERY
+    ARRIVED_DROPOFF
+    DELIVERED
+    CANCELLED
+    DELIVERY_FAILED
+  }
+}
+
+GeocodingController --> GeocodingService
+GeocodingService ..> NominatimApi
+PricingController --> PricingService
+PricingService --> PrismaService
+PricingService --> RoutingService
+RoutingService ..> OsrmApi
+ShipmentsController --> DispatchService
+ShipmentsController --> ShipmentsService
+ShipmentsService --> PricingService
+ShipmentsService --> PrismaService
+ShipmentsService --> WebhooksService
+WebhooksService --> PrismaService
+PrismaService ..> ModelDelegate
+PrismaService ..> ENT : delegate truy cập
+AddressDto --|> PointDto
+BookingDto *-- AddressDto
+BookingDto *-- ParcelDto
+Shipment "0..*" --> "1" Address : pickup
+Shipment "0..*" --> "1" Address : dropoff
+Shipment "1" -- "0..1" Parcel : có >
+Shipment "1" -- "0..*" ShipmentStatusHistory : lịch sử >
+Shipment "1" -- "0..*" WebhookEvent : phát sinh >
+Shipment ..> PricingRule : feeBreakdown ghi ruleId, ruleVersion
+WebhookEvent "1" -- "0..*" WebhookDelivery : gửi tới >
+WebhookSubscription "1" -- "0..*" WebhookDelivery : nhận >
+@enduml

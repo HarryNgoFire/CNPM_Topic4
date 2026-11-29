@@ -1,0 +1,44 @@
+@startuml ST01_StateMachine_Shipment
+!include _style.iuml
+skinparam StateBackgroundColor #EAF2FB
+skinparam StateBorderColor #2E6DA4
+title State Machine — ShipmentStatus (9 trạng thái, theo VALID_TRANSITIONS trong shipments.service.ts)
+
+[*] --> RECEIVED : UC-11 tạo đơn\n(ghi lịch sử null → RECEIVED)
+
+RECEIVED --> EN_ROUTE_PICKUP : UC-22 tài xế nhận lời mời\n[tài xế AVAILABLE, đơn RECEIVED]
+EN_ROUTE_PICKUP --> ARRIVED_PICKUP : UC-24 đã đến điểm lấy\n[geofence: ≤ 30 giây, ≤ 50 m, ≤ 100 m]
+ARRIVED_PICKUP --> OUT_FOR_DELIVERY : UC-25 đã lấy hàng
+OUT_FOR_DELIVERY --> ARRIVED_DROPOFF : UC-26 đã đến điểm giao\n[geofence điểm B]
+ARRIVED_DROPOFF --> DELIVERED : UC-27 hoàn tất
+IN_TRANSIT --> OUT_FOR_DELIVERY : tương thích dữ liệu cũ
+
+OUT_FOR_DELIVERY --> DELIVERY_FAILED : UC-28 [lý do 1–255 ký tự]
+ARRIVED_DROPOFF --> DELIVERY_FAILED : UC-28 [lý do 1–255 ký tự]
+IN_TRANSIT --> DELIVERY_FAILED : UC-28 [lý do 1–255 ký tự]
+
+RECEIVED --> CANCELLED : UC-16 SENDER [chưa có lời mời ACCEPTED]\nhoặc ADMIN [lý do]
+EN_ROUTE_PICKUP --> CANCELLED : ADMIN [lý do]
+ARRIVED_PICKUP --> CANCELLED : ADMIN [lý do]
+IN_TRANSIT --> CANCELLED : ADMIN [lý do]
+OUT_FOR_DELIVERY --> CANCELLED : ADMIN [lý do]
+ARRIVED_DROPOFF --> CANCELLED : ADMIN [lý do]
+
+DELIVERED --> [*]
+DELIVERY_FAILED --> [*]
+CANCELLED --> [*]
+
+state IN_TRANSIT #F2F2F2 : trạng thái tương thích cũ,\nkhông có chuyển trạng thái nào đi VÀO
+
+note right of RECEIVED
+  Từ chối / hết hạn lời mời (UC-22, TS-02)
+  KHÔNG đổi trạng thái đơn: vẫn RECEIVED.
+end note
+note bottom of DELIVERED
+  Trạng thái cuối DELIVERED / DELIVERY_FAILED / CANCELLED:
+  lời mời → COMPLETED, Driver → AVAILABLE trong cùng transaction.
+  Mỗi chuyển trạng thái ghi 1 dòng lịch sử (append-only) + 1 sự kiện webhook.
+  DRIVER không được hủy; DISPATCHER không gọi transition.
+  Gửi lại đúng trạng thái hiện tại → trả kết quả cũ (idempotent).
+end note
+@enduml

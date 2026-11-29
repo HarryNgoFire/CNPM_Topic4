@@ -1,0 +1,101 @@
+@startuml AD04_LayHang_GiaoHang_ThatBai
+!include _style.iuml
+title Activity Diagram 4 — Lấy hàng và giao hàng (trọng tâm UC-26; liên quan UC-21, UC-23, UC-24, UC-25, UC-27, UC-28)
+
+|Tài xế|
+start
+:Mở chuyến đang giao (đơn EN_ROUTE_PICKUP);
+fork
+  |Tài xế|
+  repeat
+    :UC-21: thiết bị gửi mẫu GPS
+    (vị trí, accuracyM, capturedAt);
+    |Hệ thống MoveFlow|
+    if (Đúng định dạng WGS84 / thời gian?) then (Không)
+      :400 — từ chối mẫu;
+    elseif (Đạt: accuracy ≤ 200 m, tuổi ≤ 120 giây,\nlệch tương lai ≤ 30 giây, timestamp tăng,\ntốc độ hợp lý?) then (Có)
+      :Lưu vị trí mới cho Driver;
+      :Trả accepted = true;
+    else (Không)
+      :Trả accepted = false + lý do
+      (không lưu, không dùng để xác nhận đến);
+    endif
+    |Tài xế|
+  repeat while (Chuyến chưa kết thúc?) is (Còn)
+  -> Kết thúc;
+fork again
+  |Tài xế|
+  repeat
+    |Hệ thống MoveFlow|
+    :UC-23: kiểm tra quyền, xác định phase theo trạng thái
+    (trước UC-25 chỉ trả điểm lấy A, không trả B);
+    |Dịch vụ OSRM|
+    :Tính tuyến từ vị trí hiện tại tới điểm đến;
+    |Hệ thống MoveFlow|
+    if (OSRM trả tuyến?) then (Có)
+      :Trả tuyến + khoảng cách + đã vào vùng 100 m?;
+    else (Không)
+      :Trả điểm đến, khoảng cách geofence và
+      routingError (không vẽ tuyến giả);
+    endif
+    |Tài xế|
+    :Chọn hành động theo chặng:
+    Đã đến điểm lấy (UC-24) / Đã lấy hàng (UC-25),
+    Đã đến điểm giao (UC-26) / Hoàn tất (UC-27),
+    Giao thất bại + lý do (UC-28);
+    if (Hủy hộp nhập lý do giao thất bại?) then (Có)
+      :Không gửi yêu cầu, đơn giữ nguyên;
+    else (Gửi yêu cầu)
+      |Hệ thống MoveFlow|
+      partition "transition() — một transaction" {
+        :Khóa Shipment (FOR UPDATE);
+        if (Trạng thái đích = trạng thái hiện tại?) then (Có)
+          :Kiểm tra quyền hành động và assignment ACCEPTED
+          hoặc COMPLETED khi lặp DELIVERED/DELIVERY_FAILED;
+          if (Được phép?) then (Có)
+            :Trả kết quả hiện có (idempotent);
+          else (Không)
+            :403 — không ghi dữ liệu;
+          endif
+        else (Không)
+          :Kiểm tra là tài xế có lời mời ACCEPTED của đơn;
+          :Kiểm tra chuyển trạng thái hợp lệ (canTransition);
+          if (Đích là ARRIVED_PICKUP / ARRIVED_DROPOFF?) then (Có)
+            :Geofence: có vị trí, tuổi ≤ 30 giây,
+            accuracy ≤ 50 m, cách điểm ≤ 100 m;
+          endif
+          if (DELIVERY_FAILED?) then (Có)
+            :Nguồn phải là OUT_FOR_DELIVERY,
+            ARRIVED_DROPOFF / IN_TRANSIT; lý do 1–255 ký tự;
+          endif
+          if (Mọi kiểm tra đạt?) then (Không)
+            :ROLLBACK — 400 / 403 / 409 kèm lý do;
+            :Không ghi trạng thái, lịch sử, sự kiện;
+          else (Có)
+            :Cập nhật Shipment (+ lý do nếu thất bại);
+            :Ghi lịch sử + sự kiện webhook (outbox);
+            if (Trạng thái cuối DELIVERED / DELIVERY_FAILED?) then (Có)
+              :Lời mời → COMPLETED;
+              :Khóa Driver; Driver → AVAILABLE;
+            endif
+            :COMMIT — trả trạng thái mới;
+          endif
+        endif
+      }
+    endif
+    |Tài xế|
+    :Xem kết quả: thành công hoặc lỗi
+    (chỉ báo thành công khi đã COMMIT);
+  repeat while (Đơn chưa ở DELIVERED / DELIVERY_FAILED / CANCELLED?) is (Còn)
+  -> Đã kết thúc;
+end fork
+|Tài xế|
+:Đóng chuyến; hiển thị đúng trạng thái cuối;
+note right
+  Luồng chuẩn: EN_ROUTE_PICKUP → ARRIVED_PICKUP →
+  OUT_FOR_DELIVERY → ARRIVED_DROPOFF → DELIVERED.
+  IN_TRANSIT chỉ là trạng thái tương thích cũ,
+  không phải bước bắt buộc. Không có giao lại / hoàn hàng.
+end note
+stop
+@enduml

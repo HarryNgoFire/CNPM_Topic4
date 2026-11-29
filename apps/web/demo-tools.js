@@ -196,7 +196,9 @@
         return;
       }
       flip = !flip;
-      const jitter = { lat: center.lat + (flip ? 0.000075 : -0.000075), lng: center.lng };
+      // Backend bỏ qua chuyển động < 15m. Dao động >= 20m và giữ trong bán kính
+      // 100m để mỗi lần giữ tín hiệu đều làm mới capturedAt và vẫn hợp lệ geofence.
+      const jitter = { lat: center.lat + (flip ? 0.00018 : -0.00018), lng: center.lng };
       await pushLocationToServer(jitter, 5);
     }, KEEPALIVE_INTERVAL_MS);
   }
@@ -1615,8 +1617,12 @@
         const sheetCoords = document.getElementById("sheet-coords");
         if (sheetCoords) sheetCoords.textContent = `${lastPt.lat.toFixed(5)}, ${lastPt.lng.toFixed(5)}`;
 
-        // Đồng bộ điểm cuối ngầm lên server và duy trì keep-alive
-        pushLocationToServer(lastPt, 5).catch(() => {});
+        // Đồng bộ điểm cuối, làm mới navigation trong mock mode và duy trì keep-alive.
+        // syncLocationToServer chờ đúng cooldown/thời gian cần thiết thay vì gửi một
+        // điểm có thể bị backend từ chối do lệch so với vị trí trước.
+        syncLocationToServer(lastPt, 5).then(async () => {
+          await activeTrip.refreshNavigation();
+        }).catch(() => {});
         startArrivalKeepAlive(activeTrip, lastPt);
 
         window.MoveFlowSfx?.play("arrived");
